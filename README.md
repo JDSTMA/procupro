@@ -36,7 +36,7 @@ cuando (botón *Exportar*).
 | Carpeta | Qué es |
 |---|---|
 | [`procupro7/`](procupro7) | La extensión (Manifest V3). Es lo que se instala en Chrome o Edge — ver su [README](procupro7/README.md). |
-| [`ProcuPro/`](ProcuPro) | Puerto a Safari: app de macOS que empaqueta la misma extensión como Safari Web Extension (proyecto Xcode). |
+| [`ProcuPro/`](ProcuPro) | Puerto a Safari **en beta**: app de macOS que empaqueta la misma extensión como Safari Web Extension (proyecto Xcode). Ver [Safari (beta)](#safari-beta). |
 | [`procupro-landing/`](procupro-landing) | El sitio [procupro.cl](https://www.procupro.cl), estático y sin dependencias de JS. |
 
 ## Instalación
@@ -47,6 +47,23 @@ No está en la Chrome Web Store: se instala manualmente en menos de dos minutos.
 2. Abre `chrome://extensions` (o `edge://extensions`).
 3. Activa **Modo de desarrollador**.
 4. **Cargar descomprimida** → elige la carpeta `procupro7/`.
+
+### Safari (beta)
+
+El puerto a Safari empaqueta exactamente los mismos archivos que la versión de
+Chrome y compila sin errores, pero **todavía no se ha probado contra la OJV
+real**: trátalo como experimental. En particular está sin verificar el puente
+de `inject.js` que resuelve el reCAPTCHA en Apelaciones, Suprema y Penal, que
+es donde Safari más se aparta de Chrome.
+
+Safari tampoco instala extensiones desde un ZIP, así que por ahora solo se usa
+compilándola:
+
+1. Abre `ProcuPro/ProcuPro.xcodeproj` en Xcode y ejecuta el esquema **ProcuPro**.
+2. En Safari: Ajustes → Avanzado → **Mostrar funciones para desarrolladores web**.
+3. Menú Desarrollo → **Permitir extensiones sin firmar** (se desactiva cada vez
+   que reinicias Safari).
+4. Activa ProcuPro en Ajustes → Extensiones.
 
 ## Aviso
 

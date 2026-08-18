@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:1200px;height:630px;overflow:hidden}
+  body{
+    font-family:'DM Sans','Helvetica Neue',Arial,sans-serif;
+    background:#0d2a55;
+    background-image:
+      radial-gradient(1100px 620px at 82% 14%, rgba(61,125,212,.55) 0%, rgba(61,125,212,0) 62%),
+      radial-gradient(900px 560px at 6% 96%, rgba(12,32,66,.85) 0%, rgba(12,32,66,0) 60%),
+      linear-gradient(140deg,#123a72 0%,#0d2a55 52%,#0a1f42 100%);
+    color:#fff;position:relative;
+  }
+  /* retícula tenue de fondo */
+  .grid{position:absolute;inset:0;
+    background-image:linear-gradient(rgba(255,255,255,.055) 1px,transparent 1px),
+                     linear-gradient(90deg,rgba(255,255,255,.055) 1px,transparent 1px);
+    background-size:56px 56px;
+    mask-image:linear-gradient(105deg,rgba(0,0,0,.9),rgba(0,0,0,0) 72%)}
+  .wrap{position:relative;height:100%;padding:74px 82px;display:flex;flex-direction:column;justify-content:space-between}
+
+  .top{display:flex;align-items:center;gap:20px}
+  .mark{width:82px;height:82px;border-radius:20px;background:#fff;
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 14px 40px rgba(3,12,30,.45)}
+  .wordmark{font-size:44px;font-weight:700;letter-spacing:-.6px;line-height:1}
+  .kicker{font-size:16px;font-weight:500;color:#a8c6ef;margin-top:7px;letter-spacing:.2px}
+
+  h1{font-size:66px;line-height:1.06;font-weight:600;letter-spacing:-1.6px;max-width:22ch}
+  h1 em{font-family:'Instrument Serif',Georgia,serif;font-style:italic;font-weight:400;color:#8fc0ff;letter-spacing:-.5px}
+  .sub{font-size:24px;color:#c3d7f2;margin-top:20px;max-width:34ch;line-height:1.45;font-weight:400}
+
+  .bottom{display:flex;align-items:center;justify-content:space-between}
+  .chips{display:flex;gap:12px}
+  .chip{font-size:19px;font-weight:500;color:#dce9fa;
+    background:rgba(255,255,255,.11);border:1px solid rgba(255,255,255,.2);
+    padding:11px 22px;border-radius:999px}
+  .url{font-size:22px;font-weight:600;color:#fff;opacity:.96;letter-spacing:.2px}
+</style>
+</head>
+<body>
+<div class="grid"></div>
+<div class="wrap">
+
+  <div class="top">
+    <div class="mark">
+      <svg width="50" height="50" viewBox="0 0 128 128" fill="none">
+        <rect x="22" y="8" width="68" height="88" rx="8" fill="none" stroke="#1a5fb4" stroke-width="7"/>
+        <line x1="38" y1="36" x2="74" y2="36" stroke="#1a5fb4" stroke-width="7" stroke-linecap="round"/>
+        <line x1="38" y1="52" x2="74" y2="52" stroke="#1a5fb4" stroke-width="7" stroke-linecap="round"/>
+        <line x1="38" y1="68" x2="58" y2="68" stroke="#1a5fb4" stroke-width="7" stroke-linecap="round"/>
+        <circle cx="88" cy="88" r="22" fill="none" stroke="#1a5fb4" stroke-width="7"/>
+        <line x1="104" y1="104" x2="118" y2="118" stroke="#1a5fb4" stroke-width="8" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div>
+      <div class="wordmark">ProcuPro</div>
+      <div class="kicker">Gestión de causas para procuradores</div>
+    </div>
+  </div>
+
+  <div>
+    <h1>Tus causas de la OJV, <em>ordenadas</em>.</h1>
+    <div class="sub">Guarda, organiza y autocompleta el formulario de la Oficina Judicial Virtual.</div>
+  </div>
+
+  <div class="bottom">
+    <div class="chips">
+      <div class="chip">Gratis</div>
+      <div class="chip">Sin cuentas</div>
+      <div class="chip">Código abierto</div>
+    </div>
+    <div class="url">procupro.cl</div>
+  </div>
+
+</div>
+</body>
+</html>
