@@ -1,0 +1,36 @@
+# macOS
+.DS_Store
+
+# Secretos / entorno
+.env
+.env.*
+*.local
+
+# Vercel
+.vercel
+
+# Dependencias
+node_modules/
+
+# Binarios y artefactos pesados
+*.dmg
+*.zip
+!procupro-landing/procupro-extension.zip
+
+# Configuración local de herramientas
+.claude/
+
+# Proyectos que NO forman parte de ProcuPro y no se publican:
+#  - procupro-v2/backend: el backend antiguo (MercadoPago, Resend, Supabase),
+#    retirado al pasar la extensión a funcionar 100% local.
+#  - ojv-scraper: experimento aparte de scraping headless, sin terminar.
+/procupro-v2/
+/ojv-scraper/
+
+# Documentos y material personal que vive suelto en la raíz del proyecto
+# (constitución de la sociedad, certificados, logos, imágenes generadas):
+# nada de esto debe terminar en el repo público.
+/*.pdf
+/*.jpg
+/*.jpeg
+/*.png

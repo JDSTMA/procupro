@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Política de Privacidad — ProcuPro</title>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{background:#f0f4f9;font-family:'Helvetica Neue',Arial,sans-serif;color:#2c3e5a;line-height:1.7;padding:40px 20px}
+    .container{max-width:760px;margin:0 auto}
+    .header{text-align:center;margin-bottom:40px}
+    .logo-icon{display:inline-flex;background:#1a5fb4;border-radius:16px;padding:14px;margin-bottom:12px}
+    .logo-name{font-size:24px;font-weight:700;color:#1a5fb4}
+    .logo-sub{font-size:13px;color:#7a8aaa;margin-top:4px}
+    .card{background:#fff;border-radius:16px;border:1px solid #dde3ec;padding:48px 52px}
+    h1{font-size:22px;font-weight:700;color:#0f1e3c;margin-bottom:6px}
+    .updated{font-size:13px;color:#8a99b5;margin-bottom:36px}
+    h2{font-size:15px;font-weight:700;color:#1a5fb4;margin:32px 0 10px 0;padding-bottom:6px;border-bottom:1px solid #eaeff6}
+    p{font-size:14px;color:#3d4f6a;margin-bottom:12px}
+    ul{margin:8px 0 12px 20px}
+    li{font-size:14px;color:#3d4f6a;margin-bottom:6px}
+    .highlight{background:#e8f0fb;border-left:3px solid #1a5fb4;border-radius:0 8px 8px 0;padding:12px 16px;margin:16px 0;font-size:14px;color:#1a3a6b}
+    .footer{text-align:center;margin-top:32px;font-size:12px;color:#9aa3b5}
+    .footer a{color:#1a5fb4;text-decoration:none}
+    @media(max-width:600px){.card{padding:28px 20px}}
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div class="logo-icon">
+      <svg width="36" height="36" viewBox="0 0 128 128" fill="none">
+        <rect x="22" y="8" width="68" height="88" rx="8" fill="none" stroke="white" stroke-width="7"/>
+        <line x1="38" y1="36" x2="74" y2="36" stroke="white" stroke-width="7" stroke-linecap="round"/>
+        <line x1="38" y1="52" x2="74" y2="52" stroke="white" stroke-width="7" stroke-linecap="round"/>
+        <line x1="38" y1="68" x2="58" y2="68" stroke="white" stroke-width="7" stroke-linecap="round"/>
+        <circle cx="88" cy="88" r="22" fill="none" stroke="white" stroke-width="7"/>
+        <line x1="104" y1="104" x2="118" y2="118" stroke="white" stroke-width="8" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div class="logo-name">ProcuPro</div>
+    <div class="logo-sub">Gestión de causas para procuradores</div>
+  </div>
+  <div class="card">
+    <h1>Política de Privacidad</h1>
+    <p class="updated">Última actualización: 18 de agosto de 2026</p>
+
+    <div class="highlight">
+      Resumen: ProcuPro no recopila absolutamente nada. No hay cuentas, no hay servidor
+      y tus datos nunca salen de tu computador.
+    </div>
+
+    <h2>1. Qué datos recopilamos</h2>
+    <p><strong>Ninguno.</strong> ProcuPro es una extensión que funciona por completo dentro de tu navegador. No existe registro de usuarios, no hay inicio de sesión y no hay ningún servidor al que la extensión envíe información.</p>
+
+    <h2>2. Dónde se guardan tus causas</h2>
+    <p>Las causas que ingresas —rol, año, tribunal, competencia, carátula, cliente, abogado, etiquetas y notas— se almacenan únicamente en el almacenamiento local de tu navegador (IndexedDB y el almacenamiento de la extensión), en tu propio equipo.</p>
+    <p>Como no existe copia en la nube, si desinstalas la extensión, borras los datos del navegador o cambias de computador, esa información se pierde. Usa el botón <strong>Exportar</strong> para guardar un respaldo en JSON.</p>
+
+    <h2>3. Conexiones que hace la extensión</h2>
+    <p>ProcuPro solo se comunica con la Oficina Judicial Virtual del Poder Judicial (<strong>oficinajudicialvirtual.pjud.cl</strong> y <strong>ojv.pjud.cl</strong>), y solo cuando tú buscas o autocompletas una causa. Esas consultas viajan directamente desde tu navegador al Poder Judicial, con tu propia sesión, igual que si las hicieras a mano.</p>
+    <p>No hay analítica, ni telemetría, ni publicidad, ni cookies de seguimiento, ni servicios de terceros.</p>
+
+    <h2>4. Permisos de la extensión</h2>
+    <ul>
+      <li><strong>storage</strong> — guardar tus causas en tu navegador.</li>
+      <li><strong>activeTab</strong> y <strong>scripting</strong> — rellenar el formulario en la pestaña de la OJV que tengas abierta.</li>
+      <li><strong>Acceso a los sitios de la OJV</strong> — únicos dominios donde la extensión actúa.</li>
+    </ul>
+
+    <h2>5. Código abierto</h2>
+    <p>Todo lo anterior es verificable: el código fuente es público y está bajo licencia MIT en <a href="https://github.com/JDSTMA/procupro">GitHub</a>. Cualquiera puede revisar qué hace la extensión.</p>
+
+    <h2>6. Cambios</h2>
+    <p>Si en el futuro ProcuPro llegara a tratar datos personales, esta política se actualizará antes de que ese cambio entre en vigor y quedará reflejado en el historial público del repositorio.</p>
+  </div>
+  <div class="footer">© 2026 ProcuPro · Software libre (MIT) · <a href="https://www.procupro.cl">procupro.cl</a></div>
+</div>
+</body>
+</html>

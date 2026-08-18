@@ -1,0 +1,1053 @@
+// popup.js — ProcuPro — UI del popup. Sin cuentas ni servidor:
+// todas las causas viven en este navegador.
+
+// ── Estado global ─────────────────────────────────────────────────────────────
+let causas = [], carpetas = [], filteredCausas = [];
+let editingId = null, deleteTargetId = null;
+// Filtros combinables (multi-dimensión)
+let filtroTags = [], filtroPrioridad = '', filtroAbogado = '';
+let filtroCompetencia = '', filtroCorte = '', filtroAño = '';
+let agruparPor = '';                 // '' | tag | competencia | corte | tribunal | abogado | cliente | año | prioridad
+let ordenPor   = 'prioridad';        // prioridad | reciente | antigua | caratula
+let gruposColapsados = new Set();     // nombres de grupos colapsados
+let vistas = [];                     // vistas guardadas [{name, filtros, agruparPor, ordenPor}]
+let formTags = [];                   // etiquetas de la causa que se edita en el formulario
+
+// carpetas[] es la LISTA MAESTRA de etiquetas. Migra causas antiguas:
+// si no tienen tags[], se siembra desde su carpeta única.
+function migrarTags(lista) {
+  (lista || []).forEach(c => {
+    if (!Array.isArray(c.tags)) c.tags = c.carpeta ? [c.carpeta] : [];
+    // Se eliminó la clasificación activa/archivada. Las causas archivadas pasan a
+    // llevar la etiqueta "Archivada" (no se pierde la info) y vuelven a 'activa'.
+    if (c.estado === 'archivada') {
+      if (!c.tags.includes('Archivada')) c.tags.push('Archivada');
+      c.estado = 'activa';
+    }
+  });
+  return lista;
+}
+
+const $ = id => document.getElementById(id);
+const toast = (msg, type = 'ok') => {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = type === 'error' ? 'show error' : 'show';
+  setTimeout(() => { t.className = ''; }, 2500);
+};
+function generateId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+function escHtml(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ARRANQUE
+// ══════════════════════════════════════════════════════════════════════════════
+// ProcuPro no tiene cuentas ni servidor: todo vive en este navegador
+// (IndexedDB + chrome.storage). No hay login que mostrar.
+async function initMainScreen() {
+  [causas, carpetas] = await Promise.all([loadCausas(), loadCarpetas()]);
+  migrarTags(causas);
+  await cargarVistas();
+  $('f-año').value = new Date().getFullYear();
+  renderCarpetas();
+  renderList();
+
+  procesarPendientesOJV(); // causas agregadas desde el widget de la OJV
+}
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PRIORIDAD
+// ══════════════════════════════════════════════════════════════════════════════
+let prioridadActual = 'Normal';
+document.querySelectorAll('.prioridad-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.prioridad-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    prioridadActual = btn.dataset.val;
+  });
+});
+function setPrioridad(val) {
+  prioridadActual = val || 'Normal';
+  document.querySelectorAll('.prioridad-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.val === prioridadActual);
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// CARPETAS
+// ══════════════════════════════════════════════════════════════════════════════
+// Renderiza la barra de ETIQUETAS (multi-selección) + reconstruye los dropdowns
+// de filtro dinámicos + autocompletado del formulario + barra de vistas.
+// carpetas[] = lista maestra de etiquetas.
+function renderCarpetas() {
+  // Asegurar que toda etiqueta usada por alguna causa esté en la lista maestra
+  // (cubre la etiqueta "Archivada" migrada y cualquier etiqueta importada).
+  causas.forEach(c => (c.tags || []).forEach(t => { if (t && !carpetas.includes(t)) carpetas.push(t); }));
+  const bar = $('carpetasBar');
+  bar.innerHTML = '';
+  // Chip "Todas" → limpia filtroTags
+  const todas = document.createElement('div');
+  todas.className = 'carpeta-chip' + (filtroTags.length === 0 ? ' active' : '');
+  todas.textContent = 'Todas';
+  todas.addEventListener('click', () => { filtroTags = []; renderCarpetas(); renderList(); });
+  bar.appendChild(todas);
+
+  carpetas.forEach(c => {
+    const chip = document.createElement('div');
+    chip.className = 'carpeta-chip' + (filtroTags.includes(c) ? ' active' : '');
+    chip.dataset.carpeta = c;
+    chip.innerHTML = `<span class="carpeta-label">${escHtml(c)}</span>
+      <span class="carpeta-edit" data-carpeta="${escHtml(c)}" title="Renombrar">✎</span>
+      <span class="carpeta-delete" data-carpeta="${escHtml(c)}" title="Eliminar">×</span>`;
+    chip.addEventListener('click', e => {
+      if (e.target.classList.contains('carpeta-edit'))   { handleRenameCarpeta(c); return; }
+      if (e.target.classList.contains('carpeta-delete')) { handleDeleteCarpeta(c); return; }
+      // Toggle multi-selección (match ANY)
+      if (filtroTags.includes(c)) filtroTags = filtroTags.filter(t => t !== c);
+      else filtroTags = [...filtroTags, c];
+      renderCarpetas(); renderList();
+    });
+    bar.appendChild(chip);
+  });
+
+  const addBtn = document.createElement('div');
+  addBtn.className = 'carpeta-chip add';
+  addBtn.id = 'btnNuevaCarpeta';
+  addBtn.textContent = '+ Etiqueta';
+  addBtn.addEventListener('click', () => $('carpetaModal').classList.add('open'));
+  bar.appendChild(addBtn);
+
+  // Autocompletado del input de etiquetas del formulario
+  const dl = $('tagSugerencias');
+  if (dl) { dl.innerHTML = ''; carpetas.forEach(c => { const o = document.createElement('option'); o.value = c; dl.appendChild(o); }); }
+
+  // Dropdown de abogados (distinct)
+  const abogados = [...new Set(causas.map(c => c.abogado).filter(Boolean))].sort();
+  rebuildSelect('filtroAbogado', abogados, 'Todos los abogados');
+  // Dropdown de cortes (distinct)
+  const cortes = [...new Set(causas.map(c => c.corte).filter(Boolean))].sort();
+  rebuildSelect('filtroCorte', cortes, 'Corte');
+  // Dropdown de años (distinct, desc)
+  const años = [...new Set(causas.map(c => String(c.año || '')).filter(Boolean))].sort((a, b) => b.localeCompare(a));
+  rebuildSelect('filtroAño', años, 'Año');
+
+  renderFormTags();
+  renderVistas();
+}
+
+// Reconstruye un <select> de filtro preservando el valor elegido si sigue válido.
+function rebuildSelect(id, valores, placeholder) {
+  const sel = $(id);
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = `<option value="">${placeholder}</option>`;
+  valores.forEach(v => { const o = document.createElement('option'); o.value = v; o.textContent = v; sel.appendChild(o); });
+  sel.value = valores.includes(prev) ? prev : '';
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// INPUT DE ETIQUETAS (formulario)  — formTags es el estado de la causa en edición
+// ══════════════════════════════════════════════════════════════════════════════
+function renderFormTags() {
+  const wrap = $('f-tags-wrap');
+  const input = $('f-tags-input');
+  if (!wrap || !input) return;
+  // Quitar chips previos (todo menos el input)
+  wrap.querySelectorAll('.tag-input-chip').forEach(el => el.remove());
+  formTags.forEach(t => {
+    const chip = document.createElement('span');
+    chip.className = 'tag-input-chip';
+    chip.innerHTML = `${escHtml(t)} <span class="x" title="Quitar">×</span>`;
+    chip.querySelector('.x').addEventListener('click', () => { formTags = formTags.filter(x => x !== t); renderFormTags(); });
+    wrap.insertBefore(chip, input);
+  });
+}
+
+function addFormTag(nombre) {
+  const t = (nombre || '').trim();
+  if (!t) return;
+  if (!formTags.includes(t)) formTags.push(t);
+  $('f-tags-input').value = '';
+  renderFormTags();
+}
+
+(function bindTagInput() {
+  const input = $('f-tags-input');
+  if (!input) return;
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addFormTag(input.value); }
+    else if (e.key === 'Backspace' && !input.value && formTags.length) { formTags.pop(); renderFormTags(); }
+  });
+  // Selección desde el datalist (autocompletado) dispara 'change'
+  input.addEventListener('change', () => { if (input.value) addFormTag(input.value); });
+  input.addEventListener('blur', () => { if (input.value.trim()) addFormTag(input.value); });
+})();
+
+// ══════════════════════════════════════════════════════════════════════════════
+// VISTAS GUARDADAS  (combinaciones de filtros + agrupación)
+// ══════════════════════════════════════════════════════════════════════════════
+async function cargarVistas() {
+  const r = await new Promise(res => chrome.storage.local.get(['procupro_vistas'], res));
+  vistas = Array.isArray(r.procupro_vistas) ? r.procupro_vistas : [];
+}
+function persistVistas() {
+  chrome.storage.local.set({ procupro_vistas: vistas });
+}
+function snapshotFiltros() {
+  return {
+    filtros: {
+      tags: [...filtroTags], abogado: filtroAbogado, prioridad: filtroPrioridad,
+      competencia: filtroCompetencia, corte: filtroCorte,
+      'año': filtroAño, q: $('searchInput').value,
+    },
+    agruparPor,
+    ordenPor,
+  };
+}
+function aplicarVista(v) {
+  const f = v.filtros || {};
+  filtroTags        = Array.isArray(f.tags) ? [...f.tags] : [];
+  filtroAbogado     = f.abogado     || '';
+  filtroPrioridad   = f.prioridad   || '';
+  filtroCompetencia = f.competencia || '';
+  filtroCorte       = f.corte       || '';
+  filtroAño         = f['año']      || '';
+  agruparPor        = v.agruparPor  || '';
+  ordenPor          = v.ordenPor    || 'prioridad';
+  // Reflejar en los controles
+  $('searchInput').value      = f.q || '';
+  $('filtroAbogado').value    = filtroAbogado;
+  $('filtroPrioridad').value  = filtroPrioridad;
+  $('filtroCompetencia').value= filtroCompetencia;
+  $('filtroCorte').value      = filtroCorte;
+  $('filtroAño').value        = filtroAño;
+  $('agruparPor').value       = agruparPor;
+  $('ordenPor').value         = ordenPor;
+  gruposColapsados.clear();
+  renderCarpetas(); renderList();
+}
+function renderVistas() {
+  const bar = $('vistasBar');
+  if (!bar) return;
+  bar.innerHTML = '';
+  vistas.forEach((v, i) => {
+    const chip = document.createElement('div');
+    chip.className = 'vista-chip';
+    chip.innerHTML = `<svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg> <span class="vname">${escHtml(v.name)}</span> <span class="vx" title="Eliminar vista">×</span>`;
+    chip.querySelector('.vname').addEventListener('click', () => aplicarVista(v));
+    chip.querySelector('.vx').addEventListener('click', e => { e.stopPropagation(); vistas.splice(i, 1); persistVistas(); renderVistas(); toast('Vista eliminada'); });
+    bar.appendChild(chip);
+  });
+  const add = document.createElement('div');
+  add.className = 'vista-chip add';
+  add.innerHTML = `<svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Guardar vista`;
+  add.addEventListener('click', () => { $('inputNuevaVista').value = ''; $('vistaModal').classList.add('open'); setTimeout(() => $('inputNuevaVista').focus(), 30); });
+  bar.appendChild(add);
+}
+function guardarVistaActual(nombre) {
+  const n = (nombre || '').trim();
+  if (!n) return;
+  vistas.push({ name: n, ...snapshotFiltros() });
+  persistVistas();
+  renderVistas();
+  toast(`Vista "${n}" guardada`);
+}
+$('btnConfirmVista').addEventListener('click', () => { guardarVistaActual($('inputNuevaVista').value); $('vistaModal').classList.remove('open'); });
+$('btnCancelVista').addEventListener('click', () => $('vistaModal').classList.remove('open'));
+$('btnCancelVistaX').addEventListener('click', () => $('vistaModal').classList.remove('open'));
+$('inputNuevaVista').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnConfirmVista').click(); });
+
+function handleRenameCarpeta(nombre) {
+  $('inputNuevaCarpeta').value = nombre;
+  $('carpetaModal').dataset.renaming = nombre;
+  $('carpetaModalTitle').textContent = 'Renombrar etiqueta';
+  $('carpetaModal').classList.add('open');
+}
+function handleDeleteCarpeta(nombre) {
+  if (!confirm(`¿Eliminar la etiqueta "${nombre}"? Se quitará de todas las causas que la tengan.`)) return;
+  carpetas = carpetas.filter(c => c !== nombre);
+  causas.forEach(c => {
+    if (Array.isArray(c.tags)) c.tags = c.tags.filter(t => t !== nombre);
+    if (c.carpeta === nombre) c.carpeta = (c.tags && c.tags[0]) || '';
+  });
+  filtroTags = filtroTags.filter(t => t !== nombre);
+  persistAndSync(() => { renderCarpetas(); renderList(); toast(`Etiqueta "${nombre}" eliminada`); });
+}
+
+$('btnCancelCarpetaX').addEventListener('click', () => {
+  $('carpetaModal').classList.remove('open');
+  $('inputNuevaCarpeta').value = '';
+  delete $('carpetaModal').dataset.renaming;
+  $('carpetaModalTitle').textContent = 'Nueva etiqueta';
+});
+$('btnCancelCarpeta').addEventListener('click', () => {
+  $('carpetaModal').classList.remove('open');
+  $('inputNuevaCarpeta').value = '';
+  delete $('carpetaModal').dataset.renaming;
+  $('carpetaModalTitle').textContent = 'Nueva etiqueta';
+});
+$('btnConfirmCarpeta').addEventListener('click', () => {
+  const nombre = $('inputNuevaCarpeta').value.trim();
+  if (!nombre) return;
+  const renaming = $('carpetaModal').dataset.renaming;
+  if (renaming) {
+    const idx = carpetas.indexOf(renaming);
+    if (idx > -1) carpetas[idx] = nombre;
+    causas.forEach(c => {
+      if (Array.isArray(c.tags)) c.tags = c.tags.map(t => t === renaming ? nombre : t);
+      if (c.carpeta === renaming) c.carpeta = nombre;
+    });
+    filtroTags = filtroTags.map(t => t === renaming ? nombre : t);
+    delete $('carpetaModal').dataset.renaming;
+    $('carpetaModalTitle').textContent = 'Nueva etiqueta';
+    persistAndSync(() => { renderCarpetas(); renderList(); toast(`Etiqueta renombrada a "${nombre}"`); });
+  } else {
+    if (!carpetas.includes(nombre)) {
+      carpetas.push(nombre);
+      persistAndSync(() => { renderCarpetas(); renderList(); });
+    }
+    toast(`Etiqueta "${nombre}" creada`);
+  }
+  $('carpetaModal').classList.remove('open');
+  $('inputNuevaCarpeta').value = '';
+});
+$('inputNuevaCarpeta').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnConfirmCarpeta').click(); });
+
+// ══════════════════════════════════════════════════════════════════════════════
+// RENDER LISTA
+// ══════════════════════════════════════════════════════════════════════════════
+
+// Ordena in situ según el selector de orden. Las causas viejas o importadas
+// pueden no traer createdAt: se mandan al final para no mezclarlas arriba.
+function ordenarCausas(lista) {
+  const PRIO = { Alta: 0, Normal: 1, Baja: 2 };
+  const creada = c => (typeof c.createdAt === 'number' && isFinite(c.createdAt)) ? c.createdAt : null;
+
+  if (ordenPor === 'reciente' || ordenPor === 'antigua') {
+    const desc = ordenPor === 'reciente';
+    lista.sort((a, b) => {
+      const ta = creada(a), tb = creada(b);
+      if (ta === null && tb === null) return 0;
+      if (ta === null) return 1;          // sin fecha → al final
+      if (tb === null) return -1;
+      return desc ? tb - ta : ta - tb;
+    });
+  } else if (ordenPor === 'caratula') {
+    lista.sort((a, b) => (a.caratula || '').localeCompare(b.caratula || '', 'es', { sensitivity: 'base' }));
+  } else {
+    lista.sort((a, b) => (PRIO[a.prioridad] ?? 1) - (PRIO[b.prioridad] ?? 1));
+  }
+  return lista;
+}
+
+function renderList() {
+  const q = $('searchInput').value.trim().toLowerCase();
+
+  filteredCausas = causas.filter(c => {
+    // Etiquetas: visible si tiene ALGUNA de las seleccionadas (match ANY)
+    if (filtroTags.length) {
+      const ct = Array.isArray(c.tags) ? c.tags : [];
+      if (!filtroTags.some(t => ct.includes(t))) return false;
+    }
+    if (filtroAbogado     && c.abogado     !== filtroAbogado)       return false;
+    if (filtroPrioridad   && c.prioridad   !== filtroPrioridad)     return false;
+    if (filtroCompetencia && c.competencia !== filtroCompetencia)   return false;
+    if (filtroCorte       && c.corte       !== filtroCorte)         return false;
+    if (filtroAño         && String(c.año || '') !== filtroAño)     return false;
+    if (q) {
+      const haystack = [c.caratula, c.rit, c.tribunal, c.cliente, c.abogado, c.notas, (c.tags || []).join(' ')].join(' ').toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+    return true;
+  });
+
+  ordenarCausas(filteredCausas);
+
+  const total = causas.length;
+  if($('causaCount')) $('causaCount').textContent = `${total} causa${total !== 1 ? 's' : ''}`;
+
+  const list = $('causaList');
+  if (filteredCausas.length === 0) {
+    list.innerHTML = `<div class="empty-state"><div class="empty-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
+      <p>${(q || filtroTags.length || filtroAbogado || filtroPrioridad || filtroCompetencia || filtroCorte || filtroAño) ? 'Sin resultados para estos filtros.' : 'Aún no tienes causas guardadas.<br>Usa "+ Agregar" para comenzar.'}</p></div>`;
+    return;
+  }
+
+  // Lista plana
+  if (!agruparPor) {
+    list.innerHTML = filteredCausas.map(causaCardHTML).join('');
+    return;
+  }
+
+  // Lista agrupada en secciones colapsables
+  const grupos = {};
+  filteredCausas.forEach(c => grupoKeys(c, agruparPor).forEach(k => { (grupos[k] = grupos[k] || []).push(c); }));
+  const nombres = Object.keys(grupos).sort(ordenarGrupos(agruparPor));
+  list.innerHTML = nombres.map(nombre => {
+    const colapsado = gruposColapsados.has(nombre);
+    return `
+    <div class="group-section${colapsado ? ' collapsed' : ''}">
+      <div class="group-header" data-grupo="${escHtml(nombre)}">
+        <svg class="chev ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
+        <span class="group-name">${escHtml(nombre)}</span>
+        <span class="group-count">${grupos[nombre].length}</span>
+      </div>
+      <div class="group-body">${grupos[nombre].map(causaCardHTML).join('')}</div>
+    </div>`;
+  }).join('');
+  list.querySelectorAll('.group-header').forEach(h => {
+    h.addEventListener('click', () => {
+      const g = h.dataset.grupo;
+      if (gruposColapsados.has(g)) gruposColapsados.delete(g); else gruposColapsados.add(g);
+      h.parentElement.classList.toggle('collapsed');
+    });
+  });
+}
+
+// Devuelve el/los grupo(s) a los que pertenece una causa según el modo de agrupación.
+// Para 'tag' una causa puede caer en varios grupos (uno por etiqueta).
+function grupoKeys(c, modo) {
+  if (modo === 'tag') {
+    const ts = Array.isArray(c.tags) ? c.tags : [];
+    return ts.length ? ts : ['(Sin etiqueta)'];
+  }
+  const valor = {
+    competencia: c.competencia, corte: c.corte, tribunal: c.tribunal,
+    abogado: c.abogado, cliente: c.cliente,
+    'año': String(c.año || ''), prioridad: c.prioridad || 'Normal',
+  }[modo];
+  if (valor && String(valor).trim()) return [String(valor)];
+  const nombre = { competencia:'competencia', corte:'corte', tribunal:'tribunal', abogado:'abogado', cliente:'cliente', 'año':'año' }[modo] || 'dato';
+  return [`(Sin ${nombre})`];
+}
+
+// Ordena nombres de grupo: "(Sin …)" al final; años descendente; resto alfabético.
+function ordenarGrupos(modo) {
+  return (a, b) => {
+    const av = a.startsWith('('), bv = b.startsWith('(');
+    if (av !== bv) return av ? 1 : -1;
+    if (modo === 'año') return b.localeCompare(a);
+    return a.localeCompare(b, 'es');
+  };
+}
+
+// HTML de una tarjeta de causa (reutilizado en lista plana y agrupada).
+function causaCardHTML(c) {
+  const PRIOS_VALIDAS = ['alta', 'normal', 'baja'];
+  const prioRaw = (c.prioridad || '').toLowerCase();
+  const prioSafe = PRIOS_VALIDAS.includes(prioRaw) ? prioRaw : 'normal';
+  const prioClass = `prioridad-${prioSafe}`;
+  const safeId = escHtml(c.id);
+
+  // Chips de etiquetas (clicables → filtran) + badges de prioridad
+  const chips = [];
+  (Array.isArray(c.tags) ? c.tags : []).forEach(t =>
+    chips.push(`<span class="tag tag-etiqueta" data-action="filtrar-tag" data-tag="${escHtml(t)}"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> ${escHtml(t)}</span>`));
+  if (c.prioridad === 'Alta') chips.push(`<span class="tag tag-alta"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg> Alta</span>`);
+  if (c.prioridad === 'Baja') chips.push(`<span class="tag tag-baja"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/></svg> Baja</span>`);
+
+  return `
+    <div class="causa-card ${prioClass}" data-id="${safeId}">
+      <div class="causa-header">
+        <div style="min-width:0;flex:1">
+          ${c.caratula ? `<div class="causa-caratula">${escHtml(c.caratula)}</div>` : ''}
+          <div class="causa-rit">Rol ${escHtml(c.rit)} <span class="causa-año">/ ${escHtml(String(c.año || ''))}</span></div>
+          ${c.tribunal && c.tribunal !== 'Todos' ? `<div class="causa-meta">🏛 ${escHtml(c.tribunal)}</div>` : ''}
+          ${c.cliente ? `<div class="causa-meta">👤 ${escHtml(c.cliente)}</div>` : ''}
+          ${c.abogado ? `<div class="causa-meta"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M6 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/></svg> ${escHtml(c.abogado)}</div>` : ''}
+        </div>
+        <div class="causa-actions">
+          <button class="btn-icon ojv" data-action="autocompletar" data-id="${safeId}" title="Autocompletar en OJV (solo rellenar)"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+          <button class="btn-icon ojv2" data-action="autocompletar-completo" data-id="${safeId}" title="Autocompletar + Buscar + Abrir causa"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg></button>
+          <button class="btn-icon" data-action="editar" data-id="${safeId}" title="Editar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+          <button class="btn-icon danger" data-action="eliminar" data-id="${safeId}" title="Eliminar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button>
+        </div>
+      </div>
+      ${c.notas ? `<div class="causa-notas">📝 ${escHtml(c.notas)}</div>` : ''}
+      ${chips.length ? `<div class="causa-tags">${chips.join('')}</div>` : ''}
+    </div>`;
+}
+
+// ── Filtros ───────────────────────────────────────────────────────────────────
+$('searchInput').addEventListener('input', renderList);
+$('filtroAbogado').addEventListener('change', () => { filtroAbogado = $('filtroAbogado').value; renderList(); });
+$('filtroPrioridad').addEventListener('change', () => { filtroPrioridad = $('filtroPrioridad').value; renderList(); });
+$('filtroCompetencia').addEventListener('change', () => { filtroCompetencia = $('filtroCompetencia').value; renderList(); });
+$('filtroCorte').addEventListener('change', () => { filtroCorte = $('filtroCorte').value; renderList(); });
+$('filtroAño').addEventListener('change', () => { filtroAño = $('filtroAño').value; renderList(); });
+$('agruparPor').addEventListener('change', () => { agruparPor = $('agruparPor').value; gruposColapsados.clear(); renderList(); });
+$('ordenPor').addEventListener('change', () => { ordenPor = $('ordenPor').value; renderList(); });
+
+// ── Tabs ──────────────────────────────────────────────────────────────────────
+let _tribunalesCargado = false;
+function cargarTribunalesJS(cb) {
+  if (_tribunalesCargado) { if (cb) cb(); return; }
+  const s = document.createElement('script');
+  s.src = 'tribunales.js';
+  s.onload = () => { _tribunalesCargado = true; if (cb) cb(); };
+  document.head.appendChild(s);
+}
+
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    tab.classList.add('active');
+    $(`panel-${tab.dataset.tab}`).classList.add('active');
+    if (tab.dataset.tab === 'lista') renderList();
+    if (tab.dataset.tab === 'agregar') cargarTribunalesJS(actualizarTribunales);
+  });
+});
+
+// ── Acciones en tarjetas ──────────────────────────────────────────────────────
+$('causaList').addEventListener('click', e => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const { action, id } = btn.dataset;
+  // Click en chip de etiqueta → alternar ese filtro (no requiere causa)
+  if (action === 'filtrar-tag') {
+    e.stopPropagation();
+    const t = btn.dataset.tag;
+    if (filtroTags.includes(t)) filtroTags = filtroTags.filter(x => x !== t);
+    else filtroTags = [...filtroTags, t];
+    renderCarpetas(); renderList();
+    return;
+  }
+  const causa = causas.find(c => c.id === id);
+  if (!causa) return;
+  if (action === 'autocompletar') handleAutocompletar(causa, false);
+  if (action === 'autocompletar-completo') handleAutocompletar(causa, true);
+  if (action === 'editar')        handleEditar(causa);
+  if (action === 'eliminar')      handleEliminar(id);
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// TRIBUNAL DINÁMICO (igual al original)
+// ══════════════════════════════════════════════════════════════════════════════
+function actualizarTribunales() {
+  if (typeof TRIBUNALES === 'undefined') return;
+  const comp  = $('f-competencia').value;
+  const corte = $('f-corte').value;
+  const sel   = $('f-tribunal');
+  const hint  = $('tribunalHint');
+  sel.innerHTML = '';
+  const esSuprema     = comp === 'Corte Suprema';
+  const esApelaciones = comp === 'Corte Apelaciones';
+  if (esSuprema || esApelaciones) { sel.disabled = true; hint.textContent = ''; hint.className = 'tribunal-hint'; return; }
+  const porCorte = TRIBUNALES[comp];
+  if (!comp || !porCorte) { sel.innerHTML = '<option value="">— Selecciona Competencia primero —</option>'; sel.disabled = true; hint.textContent = ''; return; }
+  if (!corte) { sel.innerHTML = '<option value="">— Selecciona Corte primero —</option>'; sel.disabled = true; hint.textContent = ''; return; }
+  const lista = porCorte[corte] || [];
+  if (lista.length === 0) { sel.innerHTML = '<option value="">— Sin tribunales registrados —</option>'; sel.disabled = true; hint.textContent = '⚠ Escribe el tribunal en Notas.'; hint.className = 'tribunal-hint warn'; return; }
+  sel.innerHTML = '<option value="">— Seleccionar tribunal —</option>';
+  lista.forEach(t => { const o = document.createElement('option'); o.value = t; o.textContent = t; sel.appendChild(o); });
+  sel.disabled = false;
+  hint.textContent = `✓ ${lista.length} tribunales disponibles`;
+  hint.className = 'tribunal-hint ok';
+}
+
+const LIBROS_APELACIONES = ['Todos','Civil','Familia','Laboral - Cobranza','Penal','Contencioso Administrativo','Tributario Y Aduanero','Protección','Amparo','Policia Local','Exhorto','Ley De Navegación','Ambiental','Traspaso Corte Marcial','Ministro Primera Instancia Y Fuero','Com. Lib. Cond.'];
+const LIBROS_PENAL = ['Ordinaria','Exhorto','Administrativa','Extradición','Militar'];
+
+$('f-competencia').addEventListener('change', () => {
+  const comp = $('f-competencia').value;
+  const esSuprema     = comp === 'Corte Suprema';
+  const esApelaciones = comp === 'Corte Apelaciones';
+  const esPenal       = comp === 'Penal';
+  const usaSelect     = esApelaciones || esPenal;
+
+  // Corte: se oculta solo para Suprema
+  $('grupo-corte').classList.toggle('campo-oculto', esSuprema);
+  if (esSuprema) $('f-corte').value = '';
+
+  // Tribunal: se oculta para Suprema y Apelaciones (Penal SÍ usa tribunal)
+  $('grupo-tribunal').classList.toggle('campo-oculto', esSuprema || esApelaciones);
+  if (esSuprema || esApelaciones) $('f-tribunal').value = '';
+
+  // Libro/Tipo: se oculta solo para Suprema
+  $('grupo-libro').classList.toggle('campo-oculto', esSuprema);
+  if (esSuprema) {
+    $('f-libro-text').value = '';
+    $('f-libro-select').value = '';
+  }
+
+  // Mostrar desplegable para Apelaciones y Penal; input texto para el resto
+  $('f-libro-text').style.display   = usaSelect ? 'none' : '';
+  $('f-libro-select').style.display = usaSelect ? '' : 'none';
+  if (usaSelect) {
+    const sel = $('f-libro-select');
+    const prev = sel.value;
+    sel.innerHTML = '';
+    if (esApelaciones) { const o = document.createElement('option'); o.value = ''; o.textContent = '— Seleccionar —'; sel.appendChild(o); }
+    (esPenal ? LIBROS_PENAL : LIBROS_APELACIONES).forEach(t => {
+      const o = document.createElement('option'); o.value = t; o.textContent = t; sel.appendChild(o);
+    });
+    sel.value = esPenal ? (LIBROS_PENAL.includes(prev) ? prev : 'Ordinaria') : prev;
+  }
+
+  const selTipo = $('f-tipoBusqueda');
+  selTipo.innerHTML = '';
+  if (esSuprema) {
+    [['Recurso Corte Suprema', true], ['Recurso Corte Apelaciones', false], ['Expediente de 1ª Instancia', false], ['Caratulado Recurso Corte Suprema', false]]
+      .forEach(([t, s]) => { const o = document.createElement('option'); o.value = t; o.textContent = t; if (s) o.selected = true; selTipo.appendChild(o); });
+  } else if (esApelaciones) {
+    [['Recurso Corte Apelaciones', true], ['Expediente de 1ª Instancia', false]]
+      .forEach(([t, s]) => { const o = document.createElement('option'); o.value = t; o.textContent = t; if (s) o.selected = true; selTipo.appendChild(o); });
+  } else {
+    const o = document.createElement('option'); o.value = ''; o.textContent = '— No aplica —'; selTipo.appendChild(o);
+  }
+  actualizarTribunales();
+});
+$('f-corte').addEventListener('change', actualizarTribunales);
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AUTOCOMPLETAR OJV (igual al original)
+// ══════════════════════════════════════════════════════════════════════════════
+$('btnAbrirOJV').addEventListener('click', () => {
+  chrome.tabs.query({ url: '*://oficinajudicialvirtual.pjud.cl/*' }, tabs => {
+    if (tabs.length > 0) { chrome.tabs.update(tabs[0].id, { active: true }); }
+    else { chrome.tabs.create({ url: 'https://oficinajudicialvirtual.pjud.cl/indexN.php' }); }
+    window.close();
+  });
+});
+
+function handleAutocompletar(causa, completo = false) {
+  chrome.tabs.query({ url: '*://oficinajudicialvirtual.pjud.cl/*' }, tabs => {
+    if (tabs.length > 0) {
+      chrome.scripting.executeScript({ target: { tabId: tabs[0].id }, func: ojvAutocompletar, args: [causa, completo] }, () => {
+        chrome.tabs.update(tabs[0].id, { active: true });
+        toast(`Autocompletando Rol ${causa.rit}…`);
+        window.close();
+      });
+    } else {
+      chrome.tabs.create({ url: 'https://oficinajudicialvirtual.pjud.cl/indexN.php' }, () => {
+        chrome.storage.local.set({ procupro_pending: causa }, () => toast('Abriendo OJV… se autocompletará al cargar'));
+      });
+    }
+  });
+}
+
+function ojvAutocompletar(causa, completo = false) {
+  function norm(s) { return s.trim().toLowerCase().replace(/[\u00ba\u00b0]/g, '\u00ba'); }
+  function selectOpt(sel, value) {
+    if (!sel || !value) return false;
+    const val = norm(value);
+    for (let o of sel.options) { if (norm(o.text) === val) { sel.value = o.value; fire(sel); return true; } }
+    for (let o of sel.options) { if (norm(o.text).includes(val)) { sel.value = o.value; fire(sel); return true; } }
+    return false;
+  }
+  function fire(el) { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('input', { bubbles: true })); }
+  function fillInput(el, val) {
+    if (!el) return;
+    el.focus();
+    try { const d = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value'); d.set.call(el, String(val)); } catch(e) { el.value = String(val); }
+    fire(el); el.blur();
+  }
+  function getSelects() { return Array.from(document.querySelectorAll('select')).filter(s => s.offsetParent !== null && !s.disabled); }
+  function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
+  async function waitSel(idx, min = 2, tries = 30) { for (let i = 0; i < tries; i++) { const ss = getSelects(); if (ss[idx] && ss[idx].options.length >= min) return ss[idx]; await delay(300); } return getSelects()[idx] || null; }
+
+  async function run() {
+    const esSuprema     = (causa.competencia || '').toLowerCase().includes('suprema');
+    const esApelaciones = (causa.competencia || '').toLowerCase().includes('apelacion');
+
+    // 1. Competencia
+    const sComp = await waitSel(0, 2);
+    if (!sComp) { banner('No se encontro Competencia', false); return; }
+    if (!selectOpt(sComp, causa.competencia)) { banner('Opcion no encontrada: ' + causa.competencia, false); return; }
+    await delay(1000);
+
+    // 2. Corte
+    if (!esSuprema && causa.corte) {
+      const sC = await waitSel(1, 2);
+      if (sC) { selectOpt(sC, causa.corte); await delay(1000); }
+    } else { await delay(300); }
+
+    // 3. Tribunal (solo para no-Suprema y no-Apelaciones)
+    if (!esSuprema && !esApelaciones && causa.tribunal && causa.tribunal !== 'Todos') {
+      const sT = await waitSel(2, 2);
+      if (sT) { selectOpt(sT, causa.tribunal); await delay(500); }
+    }
+
+    // 4. Tipo Busqueda
+    // Para Apelaciones: setear valor SIN disparar change (el handler resetea Corte)
+    if (causa.tipoBusqueda) {
+      if (esApelaciones) {
+        const selTipo = document.getElementById('conTipoBusApe');
+        if (selTipo) {
+          const val = norm(causa.tipoBusqueda);
+          for (let o of selTipo.options) {
+            if (norm(o.text) === val || norm(o.text).includes(val)) { selTipo.value = o.value; break; }
+          }
+          await delay(200);
+        }
+      } else {
+        const ss = getSelects();
+        const idx = esSuprema ? 1 : 3;
+        if (ss[idx]) { selectOpt(ss[idx], causa.tipoBusqueda); await delay(400); }
+      }
+    }
+
+    // 5. Año PRIMERO — su handler blur puede disparar cmbTipos.php en la OJV
+    const anio = causa.año || causa.anio || '';
+    const iAnio = document.getElementById('conEraCausa');
+    if (iAnio) fillInput(iAnio, anio);
+
+    // 6. Rol
+    const iRol = document.getElementById('conRolCausa');
+    if (iRol) fillInput(iRol, causa.rit);
+
+    // 7. Libro/Tipo para Apelaciones
+    if (esApelaciones && causa.libro) {
+      const sLibro = document.getElementById('conTipoCausa');
+
+      // Esperar hasta 3s a que la OJV cargue las opciones (via blur del año u otro handler)
+      for (let i = 0; i < 15; i++) {
+        if (sLibro && sLibro.options.length > 1) break;
+        await delay(200);
+      }
+
+      // Si la OJV no las cargo sola, hacerlo nosotros via fetch
+      if (!sLibro || sLibro.options.length <= 1) {
+        const elComp  = document.getElementById('competencia');
+        const elCorte = document.getElementById('conCorte');
+        const codComp  = elComp  ? elComp.value  : '2';
+        const codCorte = elCorte ? elCorte.value : '0';
+        const codAnho  = String(anio || new Date().getFullYear());
+        try {
+          const resp = await fetch('/ADIR_871/json/cmbTipos.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+            credentials: 'include',
+            body: 'codCompetencia=' + encodeURIComponent(codComp) + '&codCorte=' + encodeURIComponent(codCorte) + '&codAnho=' + encodeURIComponent(codAnho)
+          });
+          const html = await resp.text();
+          if (sLibro && html && html.includes('option')) {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            sLibro.innerHTML = '';
+            doc.querySelectorAll('option').forEach(opt => {
+              const o = document.createElement('option');
+              o.value = opt.value;
+              o.textContent = opt.textContent;
+              sLibro.appendChild(o);
+            });
+          }
+        } catch(e) { /* silencioso en producción */ }
+      }
+
+      // Seleccionar libro con match exacto, luego parcial
+      if (sLibro && sLibro.options.length > 1) {
+        const libroNorm = norm(causa.libro);
+        let found = false;
+        for (let o of sLibro.options) {
+          if (norm(o.text) === libroNorm) { sLibro.value = o.value; found = true; break; }
+        }
+        if (!found) {
+          for (let o of sLibro.options) {
+            if (norm(o.text).includes(libroNorm)) { sLibro.value = o.value; found = true; break; }
+          }
+        }
+        if (found) {
+          if (window.jQuery) { window.jQuery(sLibro).trigger('change'); }
+          else { fire(sLibro); }
+          await delay(200);
+        }
+      }
+    }
+
+    // 8. Libro para tribunales ordinarios/laborales
+    if (!esSuprema && !esApelaciones && causa.libro) {
+      const ss = getSelects();
+      const sL = ss[ss.length - 1];
+      if (sL && !sL.disabled) { selectOpt(sL, causa.libro); }
+    }
+
+    // Hacer clic en Buscar + abrir resultado (solo si modo completo)
+    if (completo) {
+      const btnBuscar = Array.from(document.querySelectorAll('button, input[type="button"], input[type="submit"]'))
+        .find(b => /buscar/i.test(b.textContent || b.value));
+      if (btnBuscar) {
+        await delay(300);
+        btnBuscar.click();
+        // Esperar que carguen los resultados y hacer clic en la primera lupa
+        for (let i = 0; i < 30; i++) {
+          await delay(300);
+          const lupa = document.querySelector('a.toggle-modal');
+          if (lupa) { lupa.click(); break; }
+        }
+      }
+    }
+
+    banner('Rol ' + causa.rit + ' / ' + anio, true);
+  }
+
+  function banner(msg, ok) {
+    const old = document.getElementById('procupro-banner'); if (old) old.remove();
+    const b = document.createElement('div'); b.id = 'procupro-banner';
+    b.innerHTML = ok ? '\u26a1 <strong>ProcuPro</strong> \u2014 ' + msg : '\u26a0\ufe0f <strong>ProcuPro</strong> \u2014 ' + msg;
+    Object.assign(b.style, { position: 'fixed', top: '14px', right: '14px', background: ok ? '#c9a84c' : '#c0392b', color: ok ? '#0f1117' : '#fff', fontFamily: 'sans-serif', fontSize: '13px', fontWeight: '500', padding: '11px 18px', borderRadius: '9px', boxShadow: '0 4px 24px rgba(0,0,0,.25)', zIndex: '2147483647', transition: 'opacity .5s' });
+    document.body.appendChild(b);
+    setTimeout(() => { b.style.opacity = '0'; }, 4500); setTimeout(() => b.remove(), 5100);
+  }
+  run();
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// EDITAR / ELIMINAR / GUARDAR
+// ══════════════════════════════════════════════════════════════════════════════
+function handleEditar(causa) {
+  editingId = causa.id;
+  $('f-caratula').value    = causa.caratula    || '';
+  $('f-rit').value         = causa.rit;
+  $('f-año').value         = causa.año;
+  $('f-cliente').value     = causa.cliente     || '';
+  $('f-abogado').value     = causa.abogado     || '';
+  formTags = Array.isArray(causa.tags) ? [...causa.tags] : (causa.carpeta ? [causa.carpeta] : []);
+  renderFormTags();
+  $('f-competencia').value = causa.competencia || '';
+  $('f-corte').value       = causa.corte       || '';
+  $('f-notas').value       = causa.notas       || '';
+  setPrioridad(causa.prioridad || 'Normal');
+  $('f-competencia').dispatchEvent(new Event('change'));
+  $('f-corte').dispatchEvent(new Event('change'));
+  setTimeout(() => {
+    $('f-tribunal').value     = causa.tribunal     || '';
+    $('f-tipoBusqueda').value = causa.tipoBusqueda || '';
+    // Cargar libro DESPUÉS del change de competencia para que el select correcto esté visible
+    if ($('f-libro-select').style.display !== 'none') {
+      const sel = $('f-libro-select');
+      // Solo asignar si el valor existe entre las opciones; si no, dejar el default
+      if (causa.libro && Array.from(sel.options).some(o => o.value === causa.libro)) {
+        sel.value = causa.libro;
+      }
+    } else {
+      $('f-libro-text').value = causa.libro || '';
+    }
+  }, 100);
+  document.querySelector('[data-tab="agregar"]').click();
+  $('btnGuardar').textContent = 'Actualizar Causa';
+}
+
+function handleEliminar(id) { deleteTargetId = id; $('deleteModal').classList.add('open'); }
+$('btnCancelDelete').addEventListener('click', () => { $('deleteModal').classList.remove('open'); deleteTargetId = null; });
+$('btnCancelDeleteX').addEventListener('click', () => { $('deleteModal').classList.remove('open'); deleteTargetId = null; });
+$('btnConfirmDelete').addEventListener('click', () => {
+  if (!deleteTargetId) return;
+  causas = causas.filter(c => c.id !== deleteTargetId);
+  persistAndSync(() => { renderList(); toast('Causa eliminada'); $('deleteModal').classList.remove('open'); deleteTargetId = null; });
+});
+
+$('btnGuardar').addEventListener('click', async () => {
+  const rit = $('f-rit').value.trim();
+  const año = $('f-año').value.trim();
+  if (!rit)            { toast('El Rol es obligatorio', 'error'); return; }
+  if (!año || isNaN(año)) { toast('Ingresa un año válido', 'error'); return; }
+
+  // Etiquetas del formulario: agregar las nuevas a la lista maestra
+  const tags = [...formTags];
+  let carpetasCambiaron = false;
+  tags.forEach(t => { if (!carpetas.includes(t)) { carpetas.push(t); carpetasCambiaron = true; } });
+
+  const data = {
+    caratula:     $('f-caratula').value.trim(),
+    rit, año,
+    cliente:      $('f-cliente').value.trim(),
+    abogado:      $('f-abogado').value.trim(),
+    tags,
+    carpeta:      tags[0] || '',   // legacy: primera etiqueta como "carpeta"
+    estado:       'activa',        // sin clasificación archivada/activa (se usa la etiqueta "Archivada")
+    prioridad:    prioridadActual,
+    competencia:  $('f-competencia').value.trim(),
+    corte:        $('f-corte').value.trim(),
+    tribunal:     $('f-tribunal').value.trim(),
+    tipoBusqueda: $('f-tipoBusqueda').value.trim(),
+    libro:        ($('f-libro-select').style.display !== 'none' ? $('f-libro-select').value : $('f-libro-text').value).trim(),
+    notas:        $('f-notas').value.trim(),
+  };
+  // Si hay datos importados pendientes, usarlos; si no, preservar los existentes al editar
+  const hadImport      = window._importPendingResolucion !== null && window._importPendingResolucion !== undefined;
+  const pendingRes     = window._importPendingResolucion;
+  const pendingCuad    = window._importPendingCuadernos;
+  const pendingEstado  = window._importPendingEstado;
+  window._importPendingResolucion = null;
+  window._importPendingCuadernos  = null;
+  window._importPendingEstado     = null;
+
+  if (editingId) {
+    const idx = causas.findIndex(c => c.id === editingId);
+    if (idx > -1) {
+      data.ultimaResolucion      = hadImport ? pendingRes : (causas[idx].ultimaResolucion || null);
+      data.resolucionesCuadernos = hadImport ? (pendingCuad || (pendingRes ? [pendingRes] : null)) : (causas[idx].resolucionesCuadernos || null);
+      data.estadoProc            = hadImport ? pendingEstado : (causas[idx].estadoProc || '');
+      data.resolucionUpdatedAt   = hadImport ? Date.now() : (causas[idx].resolucionUpdatedAt || null);
+      causas[idx] = { ...causas[idx], ...data };
+    }
+    editingId = null;
+    $('btnGuardar').textContent = 'Guardar Causa';
+  } else {
+    causas.push({ id: generateId(), createdAt: Date.now(), ...data,
+      ultimaResolucion:      pendingRes  || null,
+      resolucionesCuadernos: pendingCuad || (pendingRes ? [pendingRes] : null),
+      estadoProc:            pendingEstado || '',
+      resolucionUpdatedAt:   pendingRes ? Date.now() : null,
+    });
+  }
+
+  persistAndSync(() => {
+    resetForm();
+    renderCarpetas();
+    document.querySelector('[data-tab="lista"]').click();
+    toast('Causa guardada ✓');
+  });
+});
+
+$('btnCancelar').addEventListener('click', () => {
+  editingId = null;
+  $('btnGuardar').textContent = 'Guardar Causa';
+  resetForm();
+  document.querySelector('[data-tab="lista"]').click();
+});
+
+function resetForm() {
+  ['f-caratula', 'f-rit', 'f-cliente', 'f-abogado', 'f-notas'].forEach(id => $(id).value = '');
+  $('f-libro-text').value = ''; $('f-libro-select').value = '';
+  $('f-año').value = new Date().getFullYear();
+  $('f-competencia').value = ''; $('f-corte').value = '';
+  formTags = []; renderFormTags();
+  $('f-tipoBusqueda').innerHTML = '<option value="">— No aplica —</option>';
+  actualizarTribunales();
+  setPrioridad('Normal');
+  ['grupo-corte', 'grupo-tribunal', 'grupo-libro'].forEach(id => $(id).classList.remove('campo-oculto'));
+  window._importPendingResolucion = null;
+  window._importPendingCuadernos  = null;
+  window._importPendingEstado     = null;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PERSISTENCIA
+// ══════════════════════════════════════════════════════════════════════════════
+function persistAndSync(cb) {
+  // El callback corre igual si falla el guardado: los datos ya están en memoria
+  // y un error de IndexedDB no debe dejar la UI a medias.
+  saveCausas(causas, carpetas).finally(() => { if (cb) cb(); });
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// EXPORTAR / IMPORTAR
+// ══════════════════════════════════════════════════════════════════════════════
+$('btnExportar').addEventListener('click', () => {
+  if (causas.length === 0) { toast('No hay causas para exportar', 'error'); return; }
+  const blob = new Blob([JSON.stringify({ causas, carpetas }, null, 2)], { type: 'application/json' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href = url; a.download = `procupro-causas-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+  URL.revokeObjectURL(url);
+  toast(`${causas.length} causas exportadas ✓`);
+});
+
+$('inputImportar').addEventListener('change', e => {
+  const file = e.target.files[0]; if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    try {
+      const data = JSON.parse(ev.target.result);
+      const importCausas   = Array.isArray(data) ? data : (data.causas   || []);
+      const importCarpetas = Array.isArray(data) ? []   : (data.carpetas || []);
+      const idsActuales = new Set(causas.map(c => c.id));
+      const nuevas     = importCausas.filter(c => c.id && c.rit && !idsActuales.has(c.id));
+      const duplicadas = importCausas.length - nuevas.length;
+      migrarTags(nuevas); // siembra tags[] desde carpeta si el JSON no las trae
+      causas = [...causas, ...nuevas];
+      importCarpetas.forEach(c => { if (!carpetas.includes(c)) carpetas.push(c); });
+      // Registrar como etiquetas maestras todas las etiquetas de las causas importadas
+      nuevas.forEach(c => (c.tags || []).forEach(t => { if (!carpetas.includes(t)) carpetas.push(t); }));
+      persistAndSync(() => {
+        renderCarpetas(); renderList();
+        let msg = `${nuevas.length} causas importadas ✓`;
+        if (duplicadas > 0) msg += ` (${duplicadas} ya existían)`;
+        toast(msg);
+      });
+    } catch(err) { toast('Error al leer el archivo', 'error'); }
+    e.target.value = '';
+  };
+  reader.readAsText(file);
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PERFIL
+// ══════════════════════════════════════════════════════════════════════════════
+
+// ══════════════════════════════════════════════════════════════════════════════
+// DARK MODE
+// ══════════════════════════════════════════════════════════════════════════════
+function applyTheme() {
+  const isDark = localStorage.getItem('procupro-theme') === 'dark';
+  document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+  const label = $('themeLabel');
+  if (label) label.textContent = isDark ? 'Modo claro' : 'Modo oscuro';
+}
+
+$('btnToggleTheme') && $('btnToggleTheme').addEventListener('click', e => {
+  e.stopPropagation();
+  const isDark = localStorage.getItem('procupro-theme') === 'dark';
+  localStorage.setItem('procupro-theme', isDark ? 'light' : 'dark');
+  applyTheme();
+});
+
+applyTheme();
+
+// ══════════════════════════════════════════════════════════════════════════════
+// CAUSAS AGREGADAS DESDE EL WIDGET DE LA OJV (cola pendiente)
+// ══════════════════════════════════════════════════════════════════════════════
+let _procesandoPendientes = false;
+async function procesarPendientesOJV() {
+  if (_procesandoPendientes) return;
+  _procesandoPendientes = true;
+  try {
+    const st = await new Promise(r => chrome.storage.local.get(['procupro_pending_add'], r));
+    const cola = st.procupro_pending_add || [];
+    if (!cola.length) return;
+    // Vaciar la cola de inmediato para no re-procesar
+    await new Promise(r => chrome.storage.local.set({ procupro_pending_add: [] }, r));
+
+    let agregadas = 0, dupes = 0;
+    for (const p of cola) {
+      const existe = causas.some(c => String(c.rit) === String(p.rit) && String(c.año) === String(p.año)
+        && (c.competencia || '') === (p.competencia || '') && (c.tribunal || '') === (p.tribunal || ''));
+      if (existe) { dupes++; continue; }
+      causas.push({
+        id: generateId(), createdAt: Date.now(),
+        caratula: p.caratula || '', rit: p.rit, año: p.año,
+        cliente: '', abogado: '', carpeta: '', tags: [], estado: 'activa', prioridad: 'Normal',
+        competencia: p.competencia || '', corte: p.corte || '', tribunal: p.tribunal || '',
+        tipoBusqueda: p.tipoBusqueda || '', libro: p.libro || '', notas: '',
+        ultimaResolucion:      p.ultimaResolucion || null,
+        resolucionesCuadernos: p.resolucionesCuadernos || null,
+        estadoProc:            p.estadoProc || '',
+        resolucionUpdatedAt:   p.resolucionUpdatedAt || null,
+      });
+      agregadas++;
+    }
+    if (agregadas > 0) {
+      persistAndSync(() => { renderCarpetas(); renderList(); });
+      toast(`${agregadas} causa${agregadas > 1 ? 's' : ''} agregada${agregadas > 1 ? 's' : ''} desde la OJV ✓`);
+    } else if (dupes) {
+      toast('La causa de la OJV ya estaba en ProcuPro');
+    }
+  } finally {
+    _procesandoPendientes = false;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BOOTSTRAP
+// ── Procesar pendientes del widget con el popup abierto ───────────────────────
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.procupro_pending_add && (changes.procupro_pending_add.newValue || []).length) {
+    procesarPendientesOJV();
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+initMainScreen();
