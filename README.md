@@ -28,6 +28,11 @@ cuando (botón *Exportar*).
   carátula y tribunal ya cargados.
 - Etiquetas múltiples, filtros combinables, agrupación en secciones y vistas
   guardadas.
+- Listas de reproducción: abre tus causas una por una en la OJV (rellenar,
+  buscar y abrir la carpeta), con pausa y velocidad regulable, para revisar una
+  tanda sin ir tecleando Rol por Rol. Cada lista guarda su propio orden.
+- Se abre como panel lateral del navegador, no como popup: queda a la vista
+  mientras trabajas en la OJV. *(En Safari sigue siendo popup.)*
 - Orden por prioridad, fecha de creación o carátula.
 - Exportar / importar en JSON, con detección de duplicados.
 

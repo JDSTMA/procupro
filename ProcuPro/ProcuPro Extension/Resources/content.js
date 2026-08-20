@@ -1289,4 +1289,417 @@
     });
   }
 
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // LISTAS DE REPRODUCCIÓN
+  // ══════════════════════════════════════════════════════════════════════════
+  //
+  // Recorre una lista de causas abriendo cada una en la OJV: rellena el
+  // formulario, busca y abre la carpeta, espera a que la mires, y sigue.
+  //
+  // Vive aquí y no en el popup porque el popup se cierra al ejecutar cualquier
+  // acción. Esta página es el único contexto que sobrevive todo el recorrido,
+  // y además es donde el usuario está mirando cuando quiere pausar.
+  //
+  // El estado se refleja en chrome.storage para que aguante una recarga de la
+  // página y para que el popup pueda arrancar el recorrido.
+
+  const PL_KEY   = 'procupro_playlist';
+  const PL_OWNER = Math.random().toString(36).slice(2);  // identifica esta pestaña
+
+  let plLoop = false;   // hay un bucle corriendo en esta pestaña
+  let plUI   = null;    // referencias del widget
+
+  async function plLeer() {
+    const r = await new Promise(res => chrome.storage.local.get([PL_KEY], res));
+    return r[PL_KEY] || null;
+  }
+  async function plPatch(patch) {
+    const st = await plLeer();
+    if (!st) return null;
+    const next = { ...st, ...patch };
+    await new Promise(res => chrome.storage.local.set({ [PL_KEY]: next }, res));
+    return next;
+  }
+
+  // ── Cerrar el modal de la causa antes de pasar a la siguiente ──────────────
+  // La OJV usa modales de Bootstrap, pero la versión y el markup varían entre
+  // competencias, así que se intenta por varias vías en vez de asumir una.
+  async function plCerrarModal() {
+    const abierto = () => document.querySelector('.modal.show, .modal.in, .modal[style*="display: block"]');
+    if (!abierto()) return;
+
+    try {
+      if (window.jQuery && window.jQuery.fn && window.jQuery.fn.modal) {
+        window.jQuery('.modal').modal('hide');
+        await delay(400);
+      }
+    } catch (_) {}
+
+    if (abierto()) {
+      const cerrar = document.querySelector(
+        '.modal.show [data-dismiss="modal"], .modal.in [data-dismiss="modal"],' +
+        '.modal.show [data-bs-dismiss="modal"], .modal.in [data-bs-dismiss="modal"],' +
+        '.modal.show .close, .modal.in .close'
+      );
+      if (cerrar) { cerrar.click(); await delay(400); }
+    }
+
+    if (abierto()) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+      await delay(400);
+    }
+
+    // Último recurso: el backdrop y la clase modal-open a veces quedan pegados
+    // aunque el modal ya se haya ocultado, y bloquean los clics del formulario.
+    document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+    document.body.classList.remove('modal-open');
+    document.body.style.removeProperty('padding-right');
+    document.body.style.removeProperty('overflow');
+  }
+
+  // ¿Está a la vista el formulario de consulta? (competencia/rol/año)
+  function hayFormularioOJV() {
+    if (document.getElementById('conRolCausa')) return true;
+    return getSelects().length >= 1 && !!document.getElementById('conEraCausa');
+  }
+
+  // ── ¿Quedó abierta la carpeta de la causa? ─────────────────────────────────
+  // autocompletar() clickea la lupa, pero el modal tarda en montarse, y si la
+  // búsqueda no arrojó resultados no hay lupa que clickear. El tiempo por causa
+  // debe medir lo que la carpeta está ABIERTA, así que se espera a verla antes
+  // de arrancar la cuenta.
+  async function plEsperarCarpeta(ms = 2500) {
+    const abierto = () => document.querySelector('.modal.show, .modal.in, .modal[style*="display: block"]');
+    for (let t = 0; t < ms; t += 200) {
+      if (abierto()) return true;
+      await delay(200);
+    }
+    return false;
+  }
+
+  // ── Espera troceada: permite pausar/saltar sin esperar el dwell completo ───
+  // Devuelve 'fin' si transcurrió entero, o el motivo por el que se cortó.
+  async function plEsperar(ms, idxActual) {
+    const paso = 200;
+    let restante = ms;
+    while (restante > 0) {
+      await delay(Math.min(paso, restante));
+      restante -= paso;
+      const st = await plLeer();
+      if (!st || st.estado === 'stop')  return 'stop';
+      if (st.estado === 'pause')        return 'pause';
+      if (st.idx !== idxActual)         return 'salto';
+      plPintarCuenta(Math.max(0, Math.ceil(restante / 1000)));
+    }
+    return 'fin';
+  }
+
+  async function plEsperarReanudar(idxActual) {
+    while (true) {
+      await delay(250);
+      const st = await plLeer();
+      if (!st || st.estado === 'stop') return 'stop';
+      if (st.idx !== idxActual)        return 'salto';
+      if (st.estado === 'play')        return 'play';
+    }
+  }
+
+  // ── Bucle principal ────────────────────────────────────────────────────────
+  async function plCorrer() {
+    if (plLoop) return;
+    plLoop = true;
+    try {
+      while (true) {
+        let st = await plLeer();
+        if (!st || st.estado === 'stop' || st.owner !== PL_OWNER) break;
+
+        if (st.idx >= st.causas.length) {
+          await plPatch({ estado: 'stop', resumen: `${st.causas.length} de ${st.causas.length} revisadas` });
+          plPintar();
+          banner(`Lista "${st.nombre || 'sin nombre'}" terminada — ${st.causas.length} causas revisadas`, true);
+          break;
+        }
+
+        if (st.estado === 'pause') {
+          plPintar();
+          const r = await plEsperarReanudar(st.idx);
+          if (r === 'stop') break;
+          continue;
+        }
+
+        const causa = st.causas[st.idx];
+        plPintar();
+
+        // Sin el formulario de "Consulta causas" no hay nada que rellenar: pasa
+        // si la pestaña está en la portada de la OJV o en la pantalla de login.
+        // Avisar es mejor que dar vueltas en silencio contra una página vacía.
+        if (!hayFormularioOJV()) {
+          await plPatch({ estado: 'pause', error: 'Sin formulario' });
+          plPintar();
+          // El chip vive en una ranura angosta; la instrucción completa va al
+          // banner, que sí tiene espacio.
+          banner('Abre "Consulta causas" en la OJV y pulsa reanudar', false);
+          continue;
+        }
+
+        await plCerrarModal();
+        try {
+          await autocompletar(causa);
+        } catch (e) {
+          await plPatch({ estado: 'pause', error: `No se pudo abrir Rol ${causa.rit}-${causa['año']}` });
+          plPintar();
+          continue;
+        }
+
+        // Detener a mitad del rellenado no puede abortar autocompletar (no es
+        // interrumpible), pero al menos no dejamos la carpeta abierta encima.
+        const trasFill = await plLeer();
+        if (!trasFill || trasFill.estado === 'stop') { await plCerrarModal(); break; }
+
+        // Si la sesión de la OJV expiró no tiene sentido seguir: pausar y avisar.
+        if (document.body && /iniciar sesi[oó]n/i.test(document.body.innerText || '') &&
+            !document.getElementById('conRolCausa')) {
+          await plPatch({ estado: 'pause', error: 'Tu sesión de la OJV expiró. Inicia sesión y reanuda.' });
+          plPintar();
+          continue;
+        }
+
+        // El tiempo por causa cuenta desde que la carpeta está abierta, no desde
+        // que se lanzó la búsqueda. Si nunca se abre (Rol inexistente, sesión
+        // caída, competencia sin resultados) no hay nada que mirar: se avisa y
+        // se sigue, en vez de quemar el tiempo frente a una pantalla vacía.
+        const hayCarpeta = await plEsperarCarpeta();
+        if (!hayCarpeta) {
+          await plPatch({ error: 'Sin resultados' });
+          plPintar();
+          const m0 = await plEsperar(2500, st.idx);
+          if (m0 === 'stop') break;
+          if (m0 !== 'fin')  continue;
+          const post = await plLeer();
+          if (post && post.estado === 'play' && post.idx === st.idx) await plPatch({ idx: st.idx + 1, error: null });
+          continue;
+        }
+        if (st.error) { await plPatch({ error: null }); plPintar(); }
+
+        const motivo = await plEsperar(st.dwellMs, st.idx);
+        if (motivo === 'stop')  break;
+        if (motivo !== 'fin')   continue;   // pausa o salto manual
+
+        const actual = await plLeer();
+        if (actual && actual.estado === 'play' && actual.idx === st.idx) {
+          await plPatch({ idx: st.idx + 1, error: null });
+        }
+      }
+    } finally {
+      plLoop = false;
+      plPintar();
+    }
+  }
+
+  // ── Controles (barra flotante abajo) ───────────────────────────────────────
+  const PL_VELOCIDADES = [
+    { ms: 2000,  label: '2s'  },
+    { ms: 3000,  label: '3s'  },
+    { ms: 5000,  label: '5s'  },
+    { ms: 8000,  label: '8s'  },
+    { ms: 15000, label: '15s' },
+    { ms: 30000, label: '30s' },
+    { ms: 60000, label: '1m'  },
+  ];
+
+  function plInitUI() {
+    if (plUI) return plUI;
+
+    const host = document.createElement('div');
+    host.id = 'procupro-player-host';
+    Object.assign(host.style, {
+      position: 'fixed', bottom: '18px', left: '50%', transform: 'translateX(-50%)',
+      zIndex: '2147483647', display: 'none'
+    });
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        /* Ancho fijo a propósito: la barra no debe cambiar de tamaño según el
+           largo de la carátula ni según si hay chip de estado, porque los
+           controles se moverían bajo el cursor entre una causa y otra. */
+        #wrap { width: 760px; max-width: 94vw; }
+        #bar {
+          display: flex; align-items: center; gap: 12px; width: 100%;
+          background: #0f1117; border: 1px solid #1e2535; border-radius: 13px;
+          box-shadow: 0 10px 38px rgba(0,0,0,.55);
+          padding: 10px 14px;
+          font-family: 'DM Sans', sans-serif; color: #e2e8f0;
+        }
+        .btn {
+          background: #1e2535; border: none; border-radius: 8px; cursor: pointer;
+          width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
+          color: #cbd5e1; flex-shrink: 0; transition: background .15s, color .15s;
+        }
+        .btn:hover { background: #2a3347; color: #fff; }
+        .btn.main { background: #1a5fb4; color: #fff; width: 34px; height: 34px; }
+        .btn.main:hover { background: #2a72cf; }
+        .btn svg { width: 14px; height: 14px; fill: currentColor; }
+        .info { flex: 1; min-width: 0; }
+        .rit {
+          font-family: 'JetBrains Mono', monospace; font-size: 11px;
+          color: #93b8e8; letter-spacing: .03em; margin-bottom: 2px;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .cara {
+          font-size: 12.5px; font-weight: 500; color: #e2e8f0;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .prog {
+          font-family: 'JetBrains Mono', monospace; font-size: 11px;
+          color: #64748b; flex-shrink: 0; white-space: nowrap;
+          width: 86px; text-align: right;
+        }
+        /* Ranura de ancho fijo: el chip se oculta con visibility, no con
+           display, para que su hueco siga ocupando el mismo espacio. */
+        .slot { width: 104px; flex-shrink: 0; display: flex; justify-content: flex-end; }
+        .cuenta { color: #93b8e8; }
+        .vel {
+          background: #1e2535; border: 1px solid #2a3347; border-radius: 7px;
+          color: #cbd5e1; font-family: 'DM Sans', sans-serif; font-size: 11px;
+          padding: 5px 7px; cursor: pointer; flex-shrink: 0;
+        }
+        .estado {
+          font-size: 11px; padding: 3px 8px; border-radius: 999px;
+          max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .estado.pause { background: #4a3a13; color: #fbbf24; }
+        .estado.err   { background: #4a1d1d; color: #fca5a5; }
+        .barra { height: 2px; background: #1e2535; border-radius: 2px; margin-top: 7px; overflow: hidden; }
+        .barra i { display: block; height: 100%; background: #1a5fb4; transition: width .25s; }
+        #wrap { display: flex; flex-direction: column; }
+        .cara { }
+      </style>
+      <div id="wrap">
+        <div id="bar">
+          <button class="btn" id="prev" title="Causa anterior"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
+          <button class="btn main" id="play" title="Pausar / reanudar"></button>
+          <button class="btn" id="next" title="Siguiente causa"><svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
+          <div class="info">
+            <div class="rit" id="rit"></div>
+            <div class="cara" id="cara"></div>
+          </div>
+          <div class="slot"><span class="estado" id="estado" style="visibility:hidden"></span></div>
+          <span class="prog" id="prog"></span>
+          <select class="vel" id="vel" title="Cuánto se queda en cada causa"></select>
+          <button class="btn" id="stop" title="Detener la lista"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+        </div>
+        <div class="barra"><i id="fill" style="width:0%"></i></div>
+      </div>`;
+
+    const sel = shadow.getElementById('vel');
+    PL_VELOCIDADES.forEach(v => {
+      const o = document.createElement('option');
+      o.value = String(v.ms);
+      o.textContent = v.label;
+      sel.appendChild(o);
+    });
+
+    shadow.getElementById('play').addEventListener('click', async () => {
+      const st = await plLeer(); if (!st) return;
+      await plPatch({ estado: st.estado === 'play' ? 'pause' : 'play', error: null });
+      plPintar();
+      if (!plLoop) plCorrer();
+    });
+    shadow.getElementById('next').addEventListener('click', () => plSaltar(1));
+    shadow.getElementById('prev').addEventListener('click', () => plSaltar(-1));
+    shadow.getElementById('stop').addEventListener('click', async () => {
+      await plPatch({ estado: 'stop' });
+      plPintar();
+    });
+    sel.addEventListener('change', async () => {
+      await plPatch({ dwellMs: parseInt(sel.value, 10) });
+      chrome.storage.local.set({ procupro_playlist_vel: parseInt(sel.value, 10) });
+    });
+
+    document.body.appendChild(host);
+    plUI = { host, shadow };
+    return plUI;
+  }
+
+  async function plSaltar(delta) {
+    const st = await plLeer(); if (!st) return;
+    const idx = Math.max(0, Math.min(st.causas.length, st.idx + delta));
+    await plPatch({ idx, estado: 'play', error: null });
+    plPintar();
+    if (!plLoop) plCorrer();
+  }
+
+  function plPintarCuenta(seg) {
+    if (!plUI) return;
+    const el = plUI.shadow.getElementById('prog');
+    const c = el && el.querySelector('.cuenta');
+    if (c) c.textContent = ` · ${seg}s`;
+  }
+
+  async function plPintar() {
+    const st = await plLeer();
+    const ui = plInitUI();
+    const $$ = id => ui.shadow.getElementById(id);
+
+    if (!st || st.estado === 'stop' || !st.causas.length) {
+      ui.host.style.display = 'none';
+      return;
+    }
+    ui.host.style.display = 'block';
+
+    const causa = st.causas[Math.min(st.idx, st.causas.length - 1)] || {};
+    $$('rit').textContent  = [causa.competencia, `Rol ${causa.rit}-${causa['año']}`, causa.tribunal]
+                               .filter(Boolean).join(' · ');
+    $$('cara').textContent = causa.caratula || '(sin carátula)';
+    $$('prog').innerHTML   = `${Math.min(st.idx + 1, st.causas.length)} / ${st.causas.length}<span class="cuenta"></span>`;
+    $$('fill').style.width = `${Math.round((st.idx / st.causas.length) * 100)}%`;
+    $$('vel').value        = String(st.dwellMs);
+
+    const playing = st.estado === 'play';
+    $$('play').innerHTML = playing
+      ? '<svg viewBox="0 0 24 24"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+
+    const est = $$('estado');
+    const mostrar = (cls, txt) => {
+      est.style.visibility = 'visible'; est.className = 'estado ' + cls;
+      est.textContent = txt; est.title = txt;
+    };
+    if (st.error)      mostrar('err', st.error);
+    else if (!playing) mostrar('pause', 'En pausa');
+    else               est.style.visibility = 'hidden';
+  }
+
+  // ── Arranque: reclamar la lista y ponerse a reproducir ─────────────────────
+  // Si hay varias pestañas de la OJV abiertas, solo reproduce la primera que
+  // reclama el turno (owner); las demás se quedan mirando.
+  async function plArrancar() {
+    const st = await plLeer();
+    if (!st || st.estado === 'stop' || !st.causas.length) { plPintar(); return; }
+    if (!st.owner) await plPatch({ owner: PL_OWNER });
+    const actual = await plLeer();
+    if (actual.owner !== PL_OWNER) { plPintar(); return; }
+    plPintar();
+    if (actual.estado === 'play' && !plLoop) plCorrer();
+  }
+
+  if (EN_OJV_CLASICO) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes[PL_KEY]) return;
+      const nueva = changes[PL_KEY].newValue;
+      // Lista nueva lanzada desde el popup: reclamarla.
+      if (nueva && nueva.estado !== 'stop' && !nueva.owner) { plArrancar(); return; }
+      plPintar();
+      if (nueva && nueva.owner === PL_OWNER && nueva.estado === 'play' && !plLoop) plCorrer();
+    });
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', plArrancar);
+    } else {
+      plArrancar();
+    }
+  }
+
 })();

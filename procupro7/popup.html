@@ -188,13 +188,16 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { transition: background .2s, color .2s; }
 body {
-  width: 420px; height: 580px; overflow: hidden;
+  width: 100%; height: 100vh; min-width: 320px; overflow: hidden;
   background: var(--bg); color: var(--text);
   font-family: 'Inter', sans-serif; font-size: 13px; line-height: 1.5;
 }
-/* El popup tiene alto fijo: la lista scrollea por dentro en vez de estirar la
-   ventana (Chrome la agranda hasta su tope si el documento crece). */
-#screen-main { height: 100%; flex-direction: column; }
+/* Vive en el panel lateral, que el usuario redimensiona: se ocupa el alto
+   completo y la lista scrollea por dentro. */
+/* display:flex es imprescindible, no decorativo: sin él, `flex-direction` y el
+   `flex:1` de los hijos son inertes, el panel crece hasta caber TODAS las
+   causas y el body lo recorta — la lista deja de scrollear por completo. */
+#screen-main { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 button { font-family: inherit; cursor: pointer; }
 input, select, textarea { font-family: inherit; }
 .ic { flex-shrink: 0; }
@@ -313,6 +316,51 @@ header {
 .causa-list::-webkit-scrollbar { width: 3px; }
 .causa-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 
+.btn-vista {
+  background: var(--chip-bg); border: 1px solid var(--chip-border); border-radius: 7px;
+  color: var(--muted); padding: 0 9px; height: 30px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+.btn-vista:hover { border-color: var(--accent-mid); color: var(--text); }
+.btn-vista.activo { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* ══ VISTA LISTA (una causa por línea, como archivos en una carpeta) ══ */
+.causa-card.causa-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 8px; margin: 0; border-radius: 5px;
+  border: 1px solid transparent; background: none; box-shadow: none;
+  min-height: 28px; line-height: 1.35;
+}
+/* Separador fino en vez de franjas alternas: el color de franja se confunde
+   con el fondo en tema claro, la línea funciona en ambos temas. */
+.causa-card.causa-row { border-bottom: 1px solid var(--chip-border); border-radius: 0; }
+.causa-card.causa-row:last-child { border-bottom-color: transparent; }
+.causa-card.causa-row:hover { border-color: var(--chip-border); background: var(--chip-bg); }
+.row-prio { width: 3px; height: 18px; border-radius: 2px; flex-shrink: 0; background: var(--border); }
+.causa-row.prioridad-alta  .row-prio { background: var(--danger); }
+.causa-row.prioridad-baja  .row-prio { background: var(--accent-mid); }
+.row-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.row-cara {
+  font-size: 11.5px; font-weight: 500; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.row-meta {
+  font-size: 10px; color: var(--hint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.row-rol {
+  font-family: 'JetBrains Mono', monospace; font-size: 10.5px; color: var(--muted);
+  flex-shrink: 0; white-space: nowrap;
+}
+/* Las acciones solo al pasar el mouse: en una lista densa, cuatro botones por
+   fila serían ruido puro. */
+.row-acciones { display: none; gap: 2px; flex-shrink: 0; }
+.causa-row:hover .row-acciones { display: flex; }
+.causa-row:hover .row-rol { display: none; }
+
+.causa-card[draggable="true"] { cursor: grab; }
+.causa-card.pp-arrastrando { opacity: .35; }
+.causa-card.pp-encima { border-color: var(--accent) !important; box-shadow: 0 0 0 2px var(--accent) inset; }
 .causa-card {
   background: var(--card-bg); border: var(--card-border);
   border-radius: var(--r); padding: 13px 14px 12px;
@@ -416,9 +464,58 @@ header {
 .vista-chip:hover { border-color: var(--accent-mid); color: var(--text); }
 .vista-chip.add { border-style: dashed; color: var(--muted); }
 .vista-chip .vx { font-size: 12px; opacity: 0; transition: opacity .15s; padding: 0 1px; }
+/* Ordenar es una acción principal de las listas: va SIEMPRE visible y con un
+   área de clic usable. Solo el × destructivo se esconde hasta el hover. */
+.lista-chip .vord {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; margin-left: 2px; border-radius: 5px;
+  font-size: 12px; line-height: 1; color: var(--muted);
+  background: var(--chip-border); flex-shrink: 0;
+}
+.lista-chip .vord:hover { color: #fff; background: var(--accent); }
 .vista-chip:hover .vx { opacity: .6; }
 .vista-chip .vx:hover { opacity: 1; color: var(--danger); }
 .vistas-empty { font-size: 11px; color: var(--hint); font-style: italic; }
+
+/* ══ LISTAS DE REPRODUCCIÓN ══════════════════════════════════════════ */
+.listas-bar { display: flex; gap: 5px; margin-bottom: 8px; overflow-x: auto; align-items: center; }
+.listas-bar::-webkit-scrollbar { display: none; }
+.btn-play {
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  background: var(--accent); border: none; border-radius: 6px;
+  padding: 4px 10px; font-size: 11px; font-weight: 600; color: #fff;
+  cursor: pointer; transition: opacity .15s; flex-shrink: 0;
+}
+.btn-play:hover { opacity: .88; }
+.btn-play:disabled { opacity: .4; cursor: default; }
+.btn-play svg { width: 10px; height: 10px; fill: currentColor; }
+.orden-hint { font-size: 11px; color: var(--muted); margin-bottom: 10px; line-height: 1.5; }
+.orden-lista { max-height: 320px; overflow-y: auto; margin-bottom: 14px; }
+.orden-item {
+  display: flex; align-items: center; gap: 8px; padding: 7px 9px; margin-bottom: 4px;
+  background: var(--chip-bg); border: 1px solid var(--chip-border); border-radius: 7px;
+  cursor: grab; user-select: none;
+}
+.orden-item.arrastrando { opacity: .35; }
+.orden-item.encima { border-color: var(--accent); }
+.orden-num {
+  font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--muted);
+  width: 22px; flex-shrink: 0; text-align: right;
+}
+.orden-txt { flex: 1; min-width: 0; }
+.orden-cara { font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.orden-rol { font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--muted); }
+.orden-mov { display: flex; flex-direction: column; gap: 1px; flex-shrink: 0; }
+.orden-mov button {
+  background: none; border: none; color: var(--muted); font-size: 9px; line-height: 1;
+  padding: 2px 4px; border-radius: 3px;
+}
+.orden-mov button:hover { color: var(--accent); background: var(--chip-border); }
+.vel-sel {
+  background: var(--chip-bg); border: 1px solid var(--chip-border);
+  border-radius: 6px; color: var(--chip-text); font-size: 11px;
+  padding: 4px 5px; cursor: pointer; flex-shrink: 0;
+}
 
 /* ══ CARD ACTIONS ════════════════════════════════════════════════════ */
 .causa-actions { display: flex; gap: 3px; flex-shrink: 0; }
@@ -693,6 +790,14 @@ footer.watermark {
 
   <!-- ── PANEL LISTA ── -->
   <div class="panel active" id="panel-lista" style="padding-bottom:4px">
+    <div class="listas-bar" id="listasBar">
+      <button class="btn-play" id="btnReproducir" title="Abrir una por una las causas filtradas en la OJV">
+        <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        Reproducir <span id="playCount">0</span>
+      </button>
+      <select class="vel-sel" id="velReproduccion" title="Cuánto se queda en cada causa"></select>
+      <div class="listas-chips" id="listasChips" style="display:flex;gap:5px;align-items:center"></div>
+    </div>
     <div class="vistas-bar" id="vistasBar"></div>
     <div class="carpetas-bar" id="carpetasBar">
       <div class="carpeta-chip active" data-carpeta="">Todas</div>
@@ -720,7 +825,9 @@ footer.watermark {
         <option value="reciente">Orden: Más recientes</option>
         <option value="antigua">Orden: Más antiguas</option>
         <option value="caratula">Orden: Carátula A-Z</option>
+        <option value="manual">Orden: Manual (arrastrando)</option>
       </select>
+      <button id="btnVista" class="btn-vista" title="Cambiar entre tarjetas y lista"></button>
       <select id="agruparPor" style="flex:1" title="Agrupar la lista en secciones">
         <option value="">Sin agrupar</option>
         <option value="tag">Agrupar: Etiqueta</option>
@@ -863,6 +970,39 @@ footer.watermark {
       <div class="modal-actions">
         <button class="btn-fill secondary" id="btnCancelVista">Cancelar</button>
         <button class="btn-fill" id="btnConfirmVista">Guardar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="ordenModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="ordenTitulo">Orden de la lista</h3>
+      <button class="modal-close" id="btnCancelOrdenX"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <p class="orden-hint">Arrastra las causas, o usa las flechas. Este es el orden exacto en que se van a reproducir.</p>
+      <div class="orden-lista" id="ordenLista"></div>
+      <div class="modal-actions">
+        <button class="btn-fill secondary" id="btnCancelOrden">Cancelar</button>
+        <button class="btn-fill" id="btnGuardarOrden">Guardar orden</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="listaModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>Guardar lista de reproducción</h3>
+      <button class="modal-close" id="btnCancelListaX"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <input type="text" id="inputNuevaLista" placeholder="ej. Ronda matinal…" maxlength="40">
+      <div class="modal-actions">
+        <button class="btn-fill secondary" id="btnCancelLista">Cancelar</button>
+        <button class="btn-fill" id="btnConfirmLista">Guardar</button>
       </div>
     </div>
   </div>

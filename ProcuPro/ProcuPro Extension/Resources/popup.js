@@ -8,7 +8,9 @@ let editingId = null, deleteTargetId = null;
 let filtroTags = [], filtroPrioridad = '', filtroAbogado = '';
 let filtroCompetencia = '', filtroCorte = '', filtroAño = '';
 let agruparPor = '';                 // '' | tag | competencia | corte | tribunal | abogado | cliente | año | prioridad
-let ordenPor   = 'prioridad';        // prioridad | reciente | antigua | caratula
+let ordenPor   = 'prioridad';        // prioridad | reciente | antigua | caratula | manual
+let ordenManual = [];                // ids de causa en el orden fijado a mano
+let vistaCompacta = false;           // false = tarjetas, true = lista tipo carpeta
 let gruposColapsados = new Set();     // nombres de grupos colapsados
 let vistas = [];                     // vistas guardadas [{name, filtros, agruparPor, ordenPor}]
 let formTags = [];                   // etiquetas de la causa que se edita en el formulario
@@ -47,9 +49,13 @@ async function initMainScreen() {
   [causas, carpetas] = await Promise.all([loadCausas(), loadCarpetas()]);
   migrarTags(causas);
   await cargarVistas();
+  await cargarListas();
+  await cargarOrdenManual();
+  await cargarVista();
   $('f-año').value = new Date().getFullYear();
   renderCarpetas();
   renderList();
+  renderListas();
 
   procesarPendientesOJV(); // causas agregadas desde el widget de la OJV
 }
@@ -255,6 +261,145 @@ function guardarVistaActual(nombre) {
 $('btnConfirmVista').addEventListener('click', () => { guardarVistaActual($('inputNuevaVista').value); $('vistaModal').classList.remove('open'); });
 $('btnCancelVista').addEventListener('click', () => $('vistaModal').classList.remove('open'));
 $('btnCancelVistaX').addEventListener('click', () => $('vistaModal').classList.remove('open'));
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LISTAS DE REPRODUCCIÓN
+// ══════════════════════════════════════════════════════════════════════════════
+//
+// El popup solo arma la lista y la deja en chrome.storage; quien la reproduce
+// es el content script de la OJV (este popup se cierra al abrir la pestaña).
+
+let listas = [];                     // [{ id, nombre, causas: [...] }]
+const VELOCIDADES = [
+  { ms: 2000,  label: '2s por causa'  },
+  { ms: 3000,  label: '3s por causa'  },
+  { ms: 5000,  label: '5s por causa'  },
+  { ms: 8000,  label: '8s por causa'  },
+  { ms: 15000, label: '15s por causa' },
+  { ms: 30000, label: '30s por causa' },
+  { ms: 60000, label: '1 min por causa' },
+];
+
+async function cargarListas() {
+  const r = await new Promise(res => chrome.storage.local.get(['procupro_listas', 'procupro_playlist_vel'], res));
+  listas = Array.isArray(r.procupro_listas) ? r.procupro_listas : [];
+  const sel = $('velReproduccion');
+  if (sel && !sel.options.length) {
+    VELOCIDADES.forEach(v => {
+      const o = document.createElement('option');
+      o.value = String(v.ms);
+      o.textContent = v.label;
+      sel.appendChild(o);
+    });
+    sel.value = String(r.procupro_playlist_vel || 2000);
+    sel.addEventListener('change', () => {
+      chrome.storage.local.set({ procupro_playlist_vel: parseInt(sel.value, 10) });
+    });
+  }
+}
+function persistListas() {
+  chrome.storage.local.set({ procupro_listas: listas });
+}
+
+// Solo los campos que necesita el autocompletado de la OJV, más la carátula
+// para poder mostrar en el reproductor qué causa está abierta.
+function causaParaPlaylist(c) {
+  return {
+    id: c.id, rit: c.rit, 'año': c['año'], competencia: c.competencia,
+    corte: c.corte, tribunal: c.tribunal, tribunalValue: c.tribunalValue,
+    libro: c.libro, tipoBusqueda: c.tipoBusqueda || '', caratula: c.caratula || '',
+  };
+}
+
+function actualizarPlayCount() {
+  const n = (typeof filteredCausas !== 'undefined' && filteredCausas) ? filteredCausas.length : 0;
+  const el = $('playCount'); if (el) el.textContent = String(n);
+  const btn = $('btnReproducir'); if (btn) btn.disabled = n === 0;
+}
+
+function renderListas() {
+  const cont = $('listasChips');
+  if (!cont) return;
+  cont.innerHTML = '';
+  listas.forEach((l, i) => {
+    const chip = document.createElement('div');
+    chip.className = 'vista-chip lista-chip';
+    chip.innerHTML = `<svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> <span class="lname"></span> <span class="lcount"></span> <span class="vord" title="Cambiar el orden de reproducción">☰</span> <span class="vx" title="Eliminar lista">×</span>`;
+    chip.querySelector('.lname').textContent  = l.nombre;
+    chip.querySelector('.lcount').textContent = `(${l.causas.length})`;
+    chip.querySelector('.lname').addEventListener('click', () => reproducir(l.causas, l.nombre));
+    chip.querySelector('.vord').addEventListener('click', e => { e.stopPropagation(); abrirOrden(i); });
+    chip.querySelector('.vx').addEventListener('click', e => {
+      e.stopPropagation();
+      listas.splice(i, 1); persistListas(); renderListas();
+      toast('Lista eliminada');
+    });
+    cont.appendChild(chip);
+  });
+  const add = document.createElement('div');
+  add.className = 'vista-chip add';
+  add.innerHTML = `<svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Guardar lista`;
+  add.addEventListener('click', () => {
+    if (!filteredCausas || !filteredCausas.length) { toast('No hay causas filtradas para guardar'); return; }
+    $('inputNuevaLista').value = '';
+    $('listaModal').classList.add('open');
+    setTimeout(() => $('inputNuevaLista').focus(), 30);
+  });
+  cont.appendChild(add);
+  actualizarPlayCount();
+}
+
+function guardarListaActual(nombre) {
+  const n = (nombre || '').trim();
+  if (!n) return;
+  listas.push({
+    id: 'l' + Date.now(),
+    nombre: n,
+    causas: filteredCausas.map(causaParaPlaylist),
+  });
+  persistListas();
+  renderListas();
+  toast(`Lista "${n}" guardada con ${filteredCausas.length} causas`);
+}
+
+// Deja la lista en storage y abre/activa la pestaña de la OJV. El content
+// script la reclama y empieza a reproducir.
+function reproducir(causasArr, nombre) {
+  const lista = (causasArr || []).map(c => (c.competencia ? causaParaPlaylist(c) : c));
+  if (!lista.length) { toast('No hay causas para reproducir'); return; }
+
+  const dwellMs = parseInt(($('velReproduccion') || {}).value || '2000', 10);
+  const playlist = {
+    nombre: nombre || 'Filtro actual',
+    causas: lista,
+    idx: 0,
+    estado: 'play',
+    dwellMs,
+    owner: null,       // la reclama la pestaña de la OJV que la tome primero
+    error: null,
+    resumen: null,
+    iniciadaEn: Date.now(),
+  };
+
+  chrome.storage.local.set({ procupro_playlist: playlist }, () => {
+    chrome.tabs.query({ url: '*://oficinajudicialvirtual.pjud.cl/*' }, tabs => {
+      if (tabs.length > 0) {
+        chrome.tabs.update(tabs[0].id, { active: true });
+      } else {
+        chrome.tabs.create({ url: 'https://oficinajudicialvirtual.pjud.cl/indexN.php' });
+      }
+      });
+  });
+}
+
+$('btnReproducir').addEventListener('click', () => reproducir(filteredCausas, 'Filtro actual'));
+$('btnConfirmLista').addEventListener('click', () => {
+  guardarListaActual($('inputNuevaLista').value);
+  $('listaModal').classList.remove('open');
+});
+$('btnCancelLista').addEventListener('click',  () => $('listaModal').classList.remove('open'));
+$('btnCancelListaX').addEventListener('click', () => $('listaModal').classList.remove('open'));
+
 $('inputNuevaVista').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnConfirmVista').click(); });
 
 function handleRenameCarpeta(nombre) {
@@ -321,6 +466,16 @@ $('inputNuevaCarpeta').addEventListener('keydown', e => { if (e.key === 'Enter')
 // pueden no traer createdAt: se mandan al final para no mezclarlas arriba.
 function ordenarCausas(lista) {
   const PRIO = { Alta: 0, Normal: 1, Baja: 2 };
+
+  // Orden manual: manda la posición guardada en ordenManual. Lo que no esté
+  // ahí (causas nuevas) va al final, conservando su orden relativo.
+  if (ordenPor === 'manual') {
+    const pos = new Map(ordenManual.map((id, i) => [id, i]));
+    lista.sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : Infinity) -
+                         (pos.has(b.id) ? pos.get(b.id) : Infinity));
+    return;
+  }
+
   const creada = c => (typeof c.createdAt === 'number' && isFinite(c.createdAt)) ? c.createdAt : null;
 
   if (ordenPor === 'reciente' || ordenPor === 'antigua') {
@@ -362,6 +517,7 @@ function renderList() {
   });
 
   ordenarCausas(filteredCausas);
+  actualizarPlayCount();
 
   const total = causas.length;
   if($('causaCount')) $('causaCount').textContent = `${total} causa${total !== 1 ? 's' : ''}`;
@@ -375,7 +531,7 @@ function renderList() {
 
   // Lista plana
   if (!agruparPor) {
-    list.innerHTML = filteredCausas.map(causaCardHTML).join('');
+    list.innerHTML = filteredCausas.map(tarjetaHTML()).join('');
     return;
   }
 
@@ -392,7 +548,7 @@ function renderList() {
         <span class="group-name">${escHtml(nombre)}</span>
         <span class="group-count">${grupos[nombre].length}</span>
       </div>
-      <div class="group-body">${grupos[nombre].map(causaCardHTML).join('')}</div>
+      <div class="group-body">${grupos[nombre].map(tarjetaHTML()).join('')}</div>
     </div>`;
   }).join('');
   list.querySelectorAll('.group-header').forEach(h => {
@@ -432,6 +588,9 @@ function ordenarGrupos(modo) {
 }
 
 // HTML de una tarjeta de causa (reutilizado en lista plana y agrupada).
+// Devuelve la plantilla activa según la vista elegida.
+function tarjetaHTML() { return vistaCompacta ? causaRowHTML : causaCardHTML; }
+
 function causaCardHTML(c) {
   const PRIOS_VALIDAS = ['alta', 'normal', 'baja'];
   const prioRaw = (c.prioridad || '').toLowerCase();
@@ -447,7 +606,7 @@ function causaCardHTML(c) {
   if (c.prioridad === 'Baja') chips.push(`<span class="tag tag-baja"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/></svg> Baja</span>`);
 
   return `
-    <div class="causa-card ${prioClass}" data-id="${safeId}">
+    <div class="causa-card ${prioClass}" data-id="${safeId}" draggable="true">
       <div class="causa-header">
         <div style="min-width:0;flex:1">
           ${c.caratula ? `<div class="causa-caratula">${escHtml(c.caratula)}</div>` : ''}
@@ -465,6 +624,39 @@ function causaCardHTML(c) {
       </div>
       ${c.notas ? `<div class="causa-notas">📝 ${escHtml(c.notas)}</div>` : ''}
       ${chips.length ? `<div class="causa-tags">${chips.join('')}</div>` : ''}
+    </div>`;
+}
+
+// Fila compacta: una causa por línea, como un archivo en una carpeta. Conserva
+// la clase .causa-card a propósito — el arrastre y la delegación de clics
+// buscan ese selector, así ambas vistas comparten exactamente la misma lógica.
+function causaRowHTML(c) {
+  const PRIOS = ['alta', 'normal', 'baja'];
+  const prioRaw = (c.prioridad || '').toLowerCase();
+  const prioSafe = PRIOS.includes(prioRaw) ? prioRaw : 'normal';
+  const safeId = escHtml(c.id);
+  const meta = [c.tribunal && c.tribunal !== 'Todos' ? c.tribunal : '', c.abogado || '']
+                 .filter(Boolean).join(' · ');
+  const btn = (accion, titulo, svg, cls) =>
+    `<button class="btn-icon ${cls || ''}" data-action="${accion}" data-id="${safeId}" title="${titulo}">${svg}</button>`;
+  const lupa  = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+  const lupa2 = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>';
+  const lapiz = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
+  const tacho = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+  return `
+    <div class="causa-card causa-row prioridad-${prioSafe}" data-id="${safeId}" draggable="true">
+      <span class="row-prio" title="Prioridad ${escHtml(c.prioridad || 'Normal')}"></span>
+      <span class="row-txt">
+        <span class="row-cara">${escHtml(c.caratula || '(sin carátula)')}</span>
+        ${meta ? `<span class="row-meta">${escHtml(meta)}</span>` : ''}
+      </span>
+      <span class="row-rol">${escHtml(c.rit)}-${escHtml(String(c.año || ''))}</span>
+      <span class="row-acciones">
+        ${btn('autocompletar-completo', 'Autocompletar + Buscar + Abrir causa', lupa2, 'ojv2')}
+        ${btn('autocompletar', 'Solo rellenar en la OJV', lupa, 'ojv')}
+        ${btn('editar', 'Editar', lapiz)}
+        ${btn('eliminar', 'Eliminar', tacho, 'danger')}
+      </span>
     </div>`;
 }
 
@@ -607,7 +799,6 @@ $('btnAbrirOJV').addEventListener('click', () => {
   chrome.tabs.query({ url: '*://oficinajudicialvirtual.pjud.cl/*' }, tabs => {
     if (tabs.length > 0) { chrome.tabs.update(tabs[0].id, { active: true }); }
     else { chrome.tabs.create({ url: 'https://oficinajudicialvirtual.pjud.cl/indexN.php' }); }
-    window.close();
   });
 });
 
@@ -617,7 +808,6 @@ function handleAutocompletar(causa, completo = false) {
       chrome.scripting.executeScript({ target: { tabId: tabs[0].id }, func: ojvAutocompletar, args: [causa, completo] }, () => {
         chrome.tabs.update(tabs[0].id, { active: true });
         toast(`Autocompletando Rol ${causa.rit}…`);
-        window.close();
       });
     } else {
       chrome.tabs.create({ url: 'https://oficinajudicialvirtual.pjud.cl/indexN.php' }, () => {
@@ -1051,3 +1241,193 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // ══════════════════════════════════════════════════════════════════════════════
 initMainScreen();
+
+// ── Orden de una lista guardada ───────────────────────────────────────────────
+// El orden con que se guardó la lista es el que manda al reproducir. Aquí se
+// edita a mano y queda persistido en la lista, no en la causa: la misma causa
+// puede ir tercera en una ronda y décima en otra.
+let ordenIdx = null;     // índice de la lista que se está editando
+let ordenTmp = [];       // copia de trabajo; solo se persiste al Guardar
+
+function abrirOrden(i) {
+  ordenIdx = i;
+  ordenTmp = listas[i].causas.slice();
+  $('ordenTitulo').textContent = `Orden de "${listas[i].nombre}"`;
+  renderOrden();
+  $('ordenModal').classList.add('open');
+}
+
+function mover(desde, hasta) {
+  if (hasta < 0 || hasta >= ordenTmp.length) return;
+  const [x] = ordenTmp.splice(desde, 1);
+  ordenTmp.splice(hasta, 0, x);
+  renderOrden();
+}
+
+function renderOrden() {
+  const cont = $('ordenLista');
+  cont.innerHTML = '';
+  ordenTmp.forEach((c, i) => {
+    const row = document.createElement('div');
+    row.className = 'orden-item';
+    row.draggable = true;
+    row.dataset.i = String(i);
+    row.innerHTML = `
+      <span class="orden-num">${i + 1}</span>
+      <span class="orden-txt">
+        <span class="orden-cara"></span><br>
+        <span class="orden-rol"></span>
+      </span>
+      <span class="orden-mov">
+        <button data-dir="-1" title="Subir">▲</button>
+        <button data-dir="1" title="Bajar">▼</button>
+      </span>`;
+    row.querySelector('.orden-cara').textContent = c.caratula || '(sin carátula)';
+    row.querySelector('.orden-rol').textContent =
+      `${c.competencia} · Rol ${c.rit}-${c['año']}${c.tribunal ? ' · ' + c.tribunal : ''}`;
+    row.querySelectorAll('.orden-mov button').forEach(b =>
+      b.addEventListener('click', e => { e.stopPropagation(); mover(i, i + parseInt(b.dataset.dir, 10)); }));
+
+    row.addEventListener('dragstart', e => {
+      e.dataTransfer.setData('text/plain', String(i));
+      e.dataTransfer.effectAllowed = 'move';
+      row.classList.add('arrastrando');
+    });
+    row.addEventListener('dragend',   () => row.classList.remove('arrastrando'));
+    row.addEventListener('dragover',  e => { e.preventDefault(); row.classList.add('encima'); });
+    row.addEventListener('dragleave', () => row.classList.remove('encima'));
+    row.addEventListener('drop', e => {
+      e.preventDefault();
+      row.classList.remove('encima');
+      const desde = parseInt(e.dataTransfer.getData('text/plain'), 10);
+      if (!Number.isNaN(desde) && desde !== i) mover(desde, i);
+    });
+    cont.appendChild(row);
+  });
+}
+
+$('btnGuardarOrden').addEventListener('click', () => {
+  if (ordenIdx !== null) {
+    listas[ordenIdx].causas = ordenTmp.slice();
+    persistListas();
+    renderListas();
+    toast(`Orden de "${listas[ordenIdx].nombre}" guardado`);
+  }
+  $('ordenModal').classList.remove('open');
+  ordenIdx = null;
+});
+const cerrarOrden = () => { $('ordenModal').classList.remove('open'); ordenIdx = null; };
+$('btnCancelOrden').addEventListener('click', cerrarOrden);
+$('btnCancelOrdenX').addEventListener('click', cerrarOrden);
+
+// ── Arrastrar causas en la lista principal ────────────────────────────────────
+// El orden manual se guarda como una lista de ids de TODAS las causas, no solo
+// las visibles: así, arrastrar dentro de un filtro no descoloca a las que están
+// ocultas — se mueve la causa a su nueva posición relativa y el resto queda
+// exactamente donde estaba.
+
+async function cargarOrdenManual() {
+  const r = await new Promise(res => chrome.storage.local.get(['procupro_orden_manual'], res));
+  ordenManual = Array.isArray(r.procupro_orden_manual) ? r.procupro_orden_manual : [];
+}
+function persistOrdenManual() {
+  chrome.storage.local.set({ procupro_orden_manual: ordenManual });
+}
+
+// Siembra el orden manual con lo que se está viendo ahora, para que activarlo
+// no reordene nada de golpe: se parte de lo que el usuario ya tiene en pantalla.
+function sembrarOrdenManual() {
+  const vistos = filteredCausas.map(c => c.id);
+  const resto  = causas.map(c => c.id).filter(id => !vistos.includes(id));
+  ordenManual = [...vistos, ...resto];
+}
+
+function moverEnOrdenManual(idArrastrado, idDestino, despues) {
+  if (!ordenManual.length) sembrarOrdenManual();
+  ordenManual = ordenManual.filter(id => id !== idArrastrado);
+  let i = ordenManual.indexOf(idDestino);
+  if (i === -1) { ordenManual.push(idArrastrado); return; }
+  ordenManual.splice(despues ? i + 1 : i, 0, idArrastrado);
+}
+
+(() => {
+  const lista = $('causaList');
+  let idOrigen = null;
+
+  lista.addEventListener('dragstart', e => {
+    const card = e.target.closest('.causa-card');
+    if (!card) return;
+    if (agruparPor) {                       // agrupado: las posiciones no son lineales
+      e.preventDefault();
+      toast('Para reordenar, primero pon "Sin agrupar"', 'error');
+      return;
+    }
+    idOrigen = card.dataset.id;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', idOrigen);
+    card.classList.add('pp-arrastrando');
+  });
+
+  lista.addEventListener('dragend', () => {
+    idOrigen = null;
+    lista.querySelectorAll('.pp-arrastrando, .pp-encima')
+         .forEach(el => el.classList.remove('pp-arrastrando', 'pp-encima'));
+  });
+
+  lista.addEventListener('dragover', e => {
+    const card = e.target.closest('.causa-card');
+    if (!card || !idOrigen || card.dataset.id === idOrigen) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    lista.querySelectorAll('.pp-encima').forEach(el => el.classList.remove('pp-encima'));
+    card.classList.add('pp-encima');
+  });
+
+  lista.addEventListener('drop', e => {
+    const card = e.target.closest('.causa-card');
+    if (!card || !idOrigen) return;
+    e.preventDefault();
+    const idDestino = card.dataset.id;
+    if (idDestino === idOrigen) return;
+
+    // ¿Soltó en la mitad de abajo? Entonces va después del destino.
+    const r = card.getBoundingClientRect();
+    const despues = (e.clientY - r.top) > r.height / 2;
+
+    if (ordenPor !== 'manual') sembrarOrdenManual();
+    moverEnOrdenManual(idOrigen, idDestino, despues);
+    persistOrdenManual();
+
+    if (ordenPor !== 'manual') {
+      ordenPor = 'manual';
+      $('ordenPor').value = 'manual';
+      toast('Orden cambiado a Manual');
+    }
+    idOrigen = null;
+    renderList();
+  });
+})();
+
+// ── Cambiar entre tarjetas y lista ────────────────────────────────────────────
+const ICONO_TARJETAS = '<svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="7" rx="1.5"/></svg>';
+const ICONO_LISTA    = '<svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3.5" y1="6" x2="3.5" y2="6"/><line x1="3.5" y1="12" x2="3.5" y2="12"/><line x1="3.5" y1="18" x2="3.5" y2="18"/></svg>';
+
+async function cargarVista() {
+  const r = await new Promise(res => chrome.storage.local.get(['procupro_vista_compacta'], res));
+  vistaCompacta = !!r.procupro_vista_compacta;
+  pintarBotonVista();
+}
+function pintarBotonVista() {
+  const b = $('btnVista');
+  if (!b) return;
+  // El icono muestra la vista a la que se cambiaría, no la actual.
+  b.innerHTML = vistaCompacta ? ICONO_TARJETAS : ICONO_LISTA;
+  b.classList.toggle('activo', vistaCompacta);
+  b.title = vistaCompacta ? 'Ver como tarjetas' : 'Ver como lista';
+}
+$('btnVista').addEventListener('click', () => {
+  vistaCompacta = !vistaCompacta;
+  chrome.storage.local.set({ procupro_vista_compacta: vistaCompacta });
+  pintarBotonVista();
+  renderList();
+});
