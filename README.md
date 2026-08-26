@@ -48,10 +48,16 @@ cuando (botón *Exportar*).
 
 No está en la Chrome Web Store: se instala manualmente en menos de dos minutos.
 
-1. Descarga el ZIP desde [procupro.cl](https://www.procupro.cl) o clona este repositorio.
-2. Abre `chrome://extensions` (o `edge://extensions`).
-3. Activa **Modo de desarrollador**.
-4. **Cargar descomprimida** → elige la carpeta `procupro7/`.
+1. Descarga el ZIP desde [procupro.cl](https://www.procupro.cl) o clona este
+   repositorio.
+2. **Descomprime el ZIP.** Queda una carpeta `procupro-extension`. Chrome no
+   acepta el archivo comprimido: necesita la carpeta.
+3. Déjala donde se vaya a quedar. Chrome la lee desde esa ruta cada vez que
+   arranca: si la borras o la mueves, la extensión deja de funcionar.
+4. Abre `chrome://extensions` (o `edge://extensions`).
+5. Activa **Modo de desarrollador**, arriba a la derecha.
+6. Pulsa **Cargar extensión sin empaquetar** y elige la **carpeta**, no el ZIP.
+7. Fija ProcuPro en la barra. Al hacer clic en su icono se abre el panel lateral.
 
 ### Safari (beta)
 

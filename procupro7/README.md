@@ -22,11 +22,17 @@ Como no hay copia en la nube, **exporta tus causas a JSON de vez en cuando**
 > En **Safari** la extensión mantiene el popup clásico: el panel lateral es una
 > API que solo existe en Chrome.
 
-1. Descarga o clona este repositorio.
-2. Abre `chrome://extensions` en Chrome (o el equivalente en Edge).
-3. Activa **Modo de desarrollador** (arriba a la derecha).
-4. Haz clic en **Cargar descomprimida** y elige la carpeta `procupro7/`.
-5. Fíjala en la barra de extensiones para acceder rápido al popup.
+1. Descarga el ZIP desde [procupro.cl](https://www.procupro.cl), o clona este
+   repositorio y usa la carpeta `procupro7/` directamente.
+2. Si bajaste el ZIP, **descomprímelo**: Chrome no acepta el archivo
+   comprimido, necesita la carpeta.
+3. Déjala donde se vaya a quedar. Chrome la lee desde esa ruta cada vez que
+   arranca: si la borras o la mueves, la extensión deja de funcionar.
+4. Abre `chrome://extensions` en Chrome (o el equivalente en Edge).
+5. Activa **Modo de desarrollador** (arriba a la derecha).
+6. Haz clic en **Cargar extensión sin empaquetar** y elige la **carpeta**.
+7. Fíjala en la barra de extensiones: al hacer clic en el icono se abre el
+   panel lateral.
 
 Para actualizar: vuelve a descargar y usa el botón de recargar (⟳) en
 `chrome://extensions` sobre la tarjeta de ProcuPro.
