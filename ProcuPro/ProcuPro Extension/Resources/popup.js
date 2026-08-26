@@ -601,9 +601,9 @@ function causaCardHTML(c) {
   // Chips de etiquetas (clicables → filtran) + badges de prioridad
   const chips = [];
   (Array.isArray(c.tags) ? c.tags : []).forEach(t =>
-    chips.push(`<span class="tag tag-etiqueta" data-action="filtrar-tag" data-tag="${escHtml(t)}"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> ${escHtml(t)}</span>`));
-  if (c.prioridad === 'Alta') chips.push(`<span class="tag tag-alta"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg> Alta</span>`);
-  if (c.prioridad === 'Baja') chips.push(`<span class="tag tag-baja"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/></svg> Baja</span>`);
+    chips.push(`<span class="tag tag-etiqueta" data-action="filtrar-tag" data-tag="${escHtml(t)}"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#i-etiqueta"/></svg> ${escHtml(t)}</span>`));
+  if (c.prioridad === 'Alta') chips.push(`<span class="tag tag-alta"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#i-estrella"/></svg> Alta</span>`);
+  if (c.prioridad === 'Baja') chips.push(`<span class="tag tag-baja"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#i-circulo"/></svg> Baja</span>`);
 
   return `
     <div class="causa-card ${prioClass}" data-id="${safeId}" draggable="true">
@@ -613,13 +613,13 @@ function causaCardHTML(c) {
           <div class="causa-rit">Rol ${escHtml(c.rit)} <span class="causa-año">/ ${escHtml(String(c.año || ''))}</span></div>
           ${c.tribunal && c.tribunal !== 'Todos' ? `<div class="causa-meta">🏛 ${escHtml(c.tribunal)}</div>` : ''}
           ${c.cliente ? `<div class="causa-meta">👤 ${escHtml(c.cliente)}</div>` : ''}
-          ${c.abogado ? `<div class="causa-meta"><svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M6 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/></svg> ${escHtml(c.abogado)}</div>` : ''}
+          ${c.abogado ? `<div class="causa-meta"><svg class="ic" width="11" height="11" viewBox="0 0 24 24"><use href="#i-persona"/></svg> ${escHtml(c.abogado)}</div>` : ''}
         </div>
         <div class="causa-actions">
-          <button class="btn-icon ojv" data-action="autocompletar" data-id="${safeId}" title="Autocompletar en OJV (solo rellenar)"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
-          <button class="btn-icon ojv2" data-action="autocompletar-completo" data-id="${safeId}" title="Autocompletar + Buscar + Abrir causa"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg></button>
-          <button class="btn-icon" data-action="editar" data-id="${safeId}" title="Editar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-          <button class="btn-icon danger" data-action="eliminar" data-id="${safeId}" title="Eliminar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg></button>
+          <button class="btn-icon ojv" data-action="autocompletar" data-id="${safeId}" title="Autocompletar en OJV (solo rellenar)"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-lupa"/></svg></button>
+          <button class="btn-icon ojv2" data-action="autocompletar-completo" data-id="${safeId}" title="Autocompletar + Buscar + Abrir causa"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-lupa-mas"/></svg></button>
+          <button class="btn-icon" data-action="editar" data-id="${safeId}" title="Editar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-lapiz"/></svg></button>
+          <button class="btn-icon danger" data-action="eliminar" data-id="${safeId}" title="Eliminar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-tacho"/></svg></button>
         </div>
       </div>
       ${c.notas ? `<div class="causa-notas">📝 ${escHtml(c.notas)}</div>` : ''}
@@ -639,10 +639,10 @@ function causaRowHTML(c) {
                  .filter(Boolean).join(' · ');
   const btn = (accion, titulo, svg, cls) =>
     `<button class="btn-icon ${cls || ''}" data-action="${accion}" data-id="${safeId}" title="${titulo}">${svg}</button>`;
-  const lupa  = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
-  const lupa2 = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>';
-  const lapiz = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
-  const tacho = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+  const lupa  = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-lupa"/></svg>';
+  const lupa2 = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-lupa-mas"/></svg>';
+  const lapiz = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-lapiz"/></svg>';
+  const tacho = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-tacho"/></svg>';
   return `
     <div class="causa-card causa-row prioridad-${prioSafe}" data-id="${safeId}" draggable="true">
       <span class="row-prio" title="Prioridad ${escHtml(c.prioridad || 'Normal')}"></span>
@@ -661,7 +661,14 @@ function causaRowHTML(c) {
 }
 
 // ── Filtros ───────────────────────────────────────────────────────────────────
-$('searchInput').addEventListener('input', renderList);
+// Rebote: con cientos de causas, repintar en cada tecla hace que escribir se
+// sienta pegajoso. 120 ms es imperceptible al tipear y ahorra casi todos los
+// repintados de una palabra.
+let _tBusqueda = null;
+$('searchInput').addEventListener('input', () => {
+  clearTimeout(_tBusqueda);
+  _tBusqueda = setTimeout(renderList, 120);
+});
 $('filtroAbogado').addEventListener('change', () => { filtroAbogado = $('filtroAbogado').value; renderList(); });
 $('filtroPrioridad').addEventListener('change', () => { filtroPrioridad = $('filtroPrioridad').value; renderList(); });
 $('filtroCompetencia').addEventListener('change', () => { filtroCompetencia = $('filtroCompetencia').value; renderList(); });
@@ -1338,14 +1345,17 @@ function persistOrdenManual() {
 // no reordene nada de golpe: se parte de lo que el usuario ya tiene en pantalla.
 function sembrarOrdenManual() {
   const vistos = filteredCausas.map(c => c.id);
-  const resto  = causas.map(c => c.id).filter(id => !vistos.includes(id));
+  const set = new Set(vistos);                       // Set, no includes(): con 572
+  const resto = [];                                  // causas el includes era O(n²)
+  for (const c of causas) if (!set.has(c.id)) resto.push(c.id);
   ordenManual = [...vistos, ...resto];
 }
 
 function moverEnOrdenManual(idArrastrado, idDestino, despues) {
   if (!ordenManual.length) sembrarOrdenManual();
-  ordenManual = ordenManual.filter(id => id !== idArrastrado);
-  let i = ordenManual.indexOf(idDestino);
+  const desde = ordenManual.indexOf(idArrastrado);
+  if (desde !== -1) ordenManual.splice(desde, 1);
+  const i = ordenManual.indexOf(idDestino);
   if (i === -1) { ordenManual.push(idArrastrado); return; }
   ordenManual.splice(despues ? i + 1 : i, 0, idArrastrado);
 }

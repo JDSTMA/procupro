@@ -77,6 +77,19 @@
   // ── Utilidades ───────────────────────────────────────────────────────────────
   function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
+  // Espera a que un desplegable quede poblado, en vez de dormir un tiempo fijo.
+  // La OJV puebla Corte y Tribunal por AJAX: si responde en 150ms, dormir 1s
+  // regala 850ms por causa — con una lista larga eso son minutos tirados.
+  async function esperarPoblado(getSel, maxMs = 1500) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < maxMs) {
+      const sel = getSel();
+      if (sel && !sel.disabled && sel.options.length > 1) return sel;
+      await delay(60);
+    }
+    return getSel();
+  }
+
   function getSelects() {
     return Array.from(document.querySelectorAll('select'))
       .filter(s => s.offsetParent !== null && !s.disabled);
@@ -308,21 +321,21 @@
     const sComp = await waitForSelect(0, 2);
     if (!sComp) { banner('No se encontró Competencia', false); return; }
     if (!selectOpt(sComp, causa.competencia)) { banner('Opción no encontrada: ' + causa.competencia, false); return; }
-    await delay(1000);
+    await esperarPoblado(() => getSelects()[1]);
 
     // 2. Corte
     if (!esSuprema && causa.corte) {
       const sCorte = await waitForSelect(1, 2);
-      if (sCorte) { selectOpt(sCorte, causa.corte); await delay(1000); }
-    } else { await delay(300); }
+      if (sCorte) { selectOpt(sCorte, causa.corte); await esperarPoblado(() => getSelects()[2]); }
+    } else { await delay(200); }
 
     // 3. Tribunal
     const idxTrib = esSuprema ? 1 : 2;
     const sTrib = await waitForSelect(idxTrib, 2);
     if (sTrib && causa.tribunalValue) {
-      sTrib.value = causa.tribunalValue; fire(sTrib); await delay(400);
+      sTrib.value = causa.tribunalValue; fire(sTrib); await delay(150);
     } else if (sTrib && causa.tribunal) {
-      selectOpt(sTrib, causa.tribunal); await delay(400);
+      selectOpt(sTrib, causa.tribunal); await delay(150);
     }
 
     // 4. Tipo búsqueda (Suprema)
@@ -334,7 +347,7 @@
     // 5. Año primero — su blur dispara cmbTipos.php en la OJV (carga el libro)
     const iAnio = document.getElementById('conEraCausa');
     if (iAnio) fillInput(iAnio, causa.año);
-    await delay(300);
+    await delay(120);
 
     // 6. Rol
     const iRol = document.getElementById('conRolCausa');
@@ -356,17 +369,19 @@
         await delay(200);
       }
     }
-    await delay(100);
+    await delay(60);
 
     // 8. Clic en botón Buscar
     const btnBuscar = Array.from(document.querySelectorAll('button, input[type="button"], input[type="submit"]'))
       .find(b => /buscar/i.test(b.textContent || b.value));
     if (btnBuscar) {
-      await delay(300);
+      await delay(120);
       btnBuscar.click();
       // Esperar resultado y abrir primera lupa
-      for (let i = 0; i < 30; i++) {
-        await delay(300);
+      // Sondeo más fino: la lupa suele aparecer mucho antes de 300ms y esa
+      // espera se pagaba entera en cada causa.
+      for (let i = 0; i < 90; i++) {
+        await delay(100);
         const lupa = document.querySelector('a.toggle-modal');
         if (lupa) { lupa.click(); break; }
       }
