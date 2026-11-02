@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ProcuPro",
-  "version": "3.2.1",
+  "version": "3.3.0",
   "description": "Organiza tus causas judiciales y autocompleta la búsqueda en la OJV. Gratis, sin cuenta y de código abierto.",
   "permissions": [
     "storage",
@@ -11,7 +11,8 @@
   ],
   "host_permissions": [
     "https://oficinajudicialvirtual.pjud.cl/*",
-    "https://ojv.pjud.cl/*"
+    "https://ojv.pjud.cl/*",
+    "https://consultas.tdlc.cl/*"
   ],
   "action": {
     "default_title": "ProcuPro",

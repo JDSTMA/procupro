@@ -28,9 +28,15 @@ cuando (botón *Exportar*).
   carátula y tribunal ya cargados.
 - Etiquetas múltiples, filtros combinables, agrupación en secciones y vistas
   guardadas.
+- También guarda causas del Tribunal de Defensa de la Libre Competencia: la
+  lupa las abre en la consulta pública del TDLC.
 - Listas de reproducción: abre tus causas una por una en la OJV (rellenar,
   buscar y abrir la carpeta), con pausa y velocidad regulable, para revisar una
   tanda sin ir tecleando Rol por Rol. Cada lista guarda su propio orden.
+- **La lista deja la revisión hecha:** mientras recorre las causas, ProcuPro
+  anota lo que la carpeta muestra — última resolución, cuadernos y escritos que
+  esperan providencia — y lo guarda en cada causa junto con su historial de
+  movimientos. No consulta nada extra: lee lo que ya tienes a la vista.
 - Se abre como panel lateral del navegador, no como popup: queda a la vista
   mientras trabajas en la OJV. *(En Safari sigue siendo popup.)*
 - Orden por prioridad, fecha de creación o carátula.

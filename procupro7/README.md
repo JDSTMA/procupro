@@ -57,6 +57,18 @@ Para actualizar: vuelve a descargar y usa el botón de recargar (⟳) en
   momento o guardar la selección como lista con nombre. **Cada lista guarda su
   propio orden:** el botón ☰ del chip abre un editor donde arrastras las causas
   (o usas las flechas) y esa secuencia queda fija para esa lista.
+- **La tanda deja la revisión hecha:** mientras el reproductor tiene la carpeta
+  abierta, ProcuPro lee lo que muestra y lo anota en la causa: última
+  resolución (con su cuaderno), escritos que esperan providencia e historial de
+  movimientos. No hace ni una consulta extra a la OJV — aprovecha la que ya
+  hiciste al abrirla. Al terminar la tanda, cada causa muestra en su ficha en
+  qué está y cuáles tienen escritos pendientes. El botón ▤ de la barra activa
+  «todos los cuadernos»: anota también los apremios e incidentes, no sólo el
+  cuaderno a la vista (más lento, apagado por defecto).
+- **Causas del TDLC:** elige la competencia *TDLC (Libre Competencia)* y el
+  tipo de causa (C, NC, ERN…). La lupa abre la consulta pública de
+  consultas.tdlc.cl con el rol rellenado, o directo en el expediente. No
+  entran en las listas de reproducción, que recorren sólo la OJV.
 - **Dos vistas:** tarjetas (con notas y etiquetas a la vista) o lista compacta
   tipo carpeta de archivos, una causa por línea. El botón junto a "Agrupar"
   alterna entre ambas y recuerda tu elección. En lista, las acciones aparecen

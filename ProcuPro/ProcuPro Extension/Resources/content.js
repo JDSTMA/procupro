@@ -95,7 +95,16 @@
       .filter(s => s.offsetParent !== null && !s.disabled);
   }
 
-  function norm(s) { return s.trim().toLowerCase().replace(/[º°]/g, "º"); }
+  // Compara nombres de corte y tribunal contra los que devuelve la OJV.
+  // Unifica el ordinal (la OJV escribe "2º" y nuestras listas a veces "2°") y
+  // quita los acentos, porque la OJV no es consistente con ellos: dice
+  // "C.A. de Chillan" sin tilde pero "Gar. de Chañaral" con eñe. Sin esto el
+  // match falla y la búsqueda sale sin filtro de corte ni tribunal.
+  function norm(s) {
+    return s.trim().toLowerCase()
+      .replace(/[º°]/g, "º")
+      .normalize("NFD").replace(/[̀-ͯ]/g, "");
+  }
 
   function selectOpt(sel, value) {
     if (!sel || !value) return false;
@@ -150,12 +159,15 @@
         });
         const cortes = await respCortes.json();
         if (Array.isArray(cortes)) {
-          const corteNorm = corte.trim().toLowerCase();
-          const match = cortes.find(c =>
-            c.GLS_CORTE?.trim().toLowerCase() === corteNorm ||
-            c.GLS_CORTE?.trim().toLowerCase().includes(corteNorm) ||
-            corteNorm.includes(c.GLS_CORTE?.trim().toLowerCase())
-          );
+          // Mismo criterio que resolverCodigos: comparar con norm(), no con
+          // toLowerCase() pelado, o "C.A. de Chillán" no encuentra a la
+          // "C.A. de Chillan" de la OJV y el código de corte queda en 0.
+          const corteNorm = norm(corte);
+          const match = cortes.find(c => norm(c.GLS_CORTE || '') === corteNorm)
+            || cortes.find(c => {
+              const g = norm(c.GLS_CORTE || '');
+              return g && (g.includes(corteNorm) || corteNorm.includes(g));
+            });
           if (match) codCorte = String(match.COD_CORTE);
         }
       }
@@ -709,6 +721,33 @@
                 '| ultimaResolucion:', ultimaResolucion);
 
     return { caratula, fechaIng, estadoProc, etapa, ultimaResolucion, cuadernos };
+  }
+
+  // Tabla "Escritos por Resolver" del modal: lo que está ingresado y el tribunal
+  // todavía no provee. Encabezados: Doc. | Anexo | Fecha de Ingreso | Tipo
+  // Escrito | Solicitante. Cuando no hay nada pendiente la tabla viene sólo con
+  // su encabezado, así que una lista vacía es un resultado válido.
+  function parsearEscritos(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const tabla = Array.from(doc.querySelectorAll('table')).find(t =>
+      Array.from(t.querySelectorAll('th')).some(h => /tipo\s*escrito/i.test(h.textContent)));
+    if (!tabla) return [];
+    const heads = Array.from(tabla.querySelectorAll('th')).map(h => h.textContent.trim().toLowerCase());
+    const col = re => heads.findIndex(h => re.test(h));
+    const iFecha = col(/fecha/), iTipo = col(/tipo/), iSolic = col(/solicit/), iDoc = col(/doc/);
+    const out = [];
+    for (const tr of Array.from(tabla.querySelectorAll('tr')).slice(1)) {
+      const c = Array.from(tr.cells).map(td => td.textContent.replace(/\s+/g, ' ').trim());
+      if (!c.length || c.every(x => !x)) continue;
+      const escrito = {
+        doc:          iDoc   >= 0 ? c[iDoc]   : '',
+        fechaIngreso: (((iFecha >= 0 ? c[iFecha] : '') || c.join(' ')).match(/\d{2}\/\d{2}\/\d{4}/) || [''])[0],
+        tipo:         iTipo  >= 0 ? c[iTipo]  : '',
+        solicitante:  iSolic >= 0 ? c[iSolic] : '',
+      };
+      if (escrito.tipo || escrito.fechaIngreso) out.push(escrito);
+    }
+    return out;
   }
 
   // Convierte "DD/MM/AAAA" en un número comparable (AAAAMMDD) para ordenar fechas
@@ -1329,6 +1368,23 @@
     const r = await new Promise(res => chrome.storage.local.get([PL_KEY], res));
     return r[PL_KEY] || null;
   }
+  // Latido de la pestaña dueña de la lista. Sin esto, si la pestaña se recarga o
+  // se cierra a mitad de una tanda, el `owner` queda apuntando a un contexto
+  // muerto y ninguna otra pestaña vuelve a tomar la lista: la barra queda
+  // pintada y no avanza nunca. Con el latido, otra pestaña puede adoptarla.
+  const PL_LATIDO_MS = 15000;
+
+  function plOwnerVivo(st) {
+    if (!st || !st.owner) return false;
+    if (st.owner === PL_OWNER) return true;
+    return (Date.now() - (st.latido || 0)) < PL_LATIDO_MS;
+  }
+
+  async function plLatir() {
+    const st = await plLeer();
+    if (st && st.owner === PL_OWNER) await plPatch({ latido: Date.now() });
+  }
+
   async function plPatch(patch) {
     const st = await plLeer();
     if (!st) return null;
@@ -1405,6 +1461,9 @@
       if (!st || st.estado === 'stop')  return 'stop';
       if (st.estado === 'pause')        return 'pause';
       if (st.idx !== idxActual)         return 'salto';
+      // Con velocidades largas (1 min por causa) hay que seguir latiendo, o la
+      // propia lista se daría por huérfana.
+      if (restante % 5000 < paso) await plLatir();
       plPintarCuenta(Math.max(0, Math.ceil(restante / 1000)));
     }
     return 'fin';
@@ -1421,6 +1480,129 @@
   }
 
   // ── Bucle principal ────────────────────────────────────────────────────────
+  // ── Anotar lo que el reproductor tiene a la vista ──────────────────────────
+  // La carpeta ya está abierta y su HTML está en el DOM: leerlo no cuesta una
+  // sola petición extra a la OJV. Lo capturado se deja en chrome.storage porque
+  // el content script y el panel tienen IndexedDB distintos (orígenes distintos);
+  // el panel vacía esta cola al abrirse, igual que hace con las causas nuevas.
+  const CAP_KEY = 'procupro_pending_resolucion';
+  const CAP_MAX_CUADERNOS = 8;
+
+  // La OJV deja en el DOM un modal por competencia y a veces alguno queda con la
+  // clase `in` de una consulta anterior. Quedarse con "el primero visible" hace
+  // que se anote la causa equivocada, así que se exige que el modal parezca una
+  // carpeta de causa Y que lleve el Rol que se está mirando.
+  function plModalesVisibles() {
+    return Array.from(document.querySelectorAll('.modal.show, .modal.in, .modal[style*="display: block"]'));
+  }
+
+  function plEsCarpeta(m) {
+    if (!m) return false;
+    if (m.querySelector('#selCuaderno')) return true;
+    return Array.from(m.querySelectorAll('th')).some(h => /folio|tr[aá]mite|resoluci|escrito/i.test(h.textContent));
+  }
+
+  function plModalDeLaCausa(causa) {
+    const candidatos = plModalesVisibles().filter(plEsCarpeta);
+    if (!candidatos.length) return null;
+    if (!causa) return candidatos[candidatos.length - 1];
+    // "34154-2019", "C-34154-2019", "RIT: 34154 - 2019" — todas calzan.
+    const rol = String(causa.rit).replace(/[^0-9A-Za-z]/g, '');
+    const re = new RegExp(`\\b${rol}\\s*[-–/ ]\\s*${causa['año']}\\b`);
+    const conRol = candidatos.filter(m => re.test((m.textContent || '').replace(/\s+/g, ' ')));
+    return conRol.length ? conRol[conRol.length - 1] : null;
+  }
+
+  function plModalAbierto() {
+    return plModalesVisibles()[0];
+  }
+
+  /**
+   * Espera a que esté abierta la carpeta DE ESTA causa. El reproductor ya
+   * esperó su parte, pero la OJV a veces monta el modal un segundo tarde y en
+   * el intertanto lo que hay a la vista es el de la causa anterior.
+   */
+  async function plEsperarCarpetaDe(causa, ms = 4000) {
+    for (let t = 0; t < ms; t += 200) {
+      const m = plModalDeLaCausa(causa);
+      if (m) return m;
+      await delay(200);
+    }
+    return null;
+  }
+
+  async function plCapturar(causa, todosLosCuadernos) {
+    try {
+      const modal = await plEsperarCarpetaDe(causa);
+      if (!modal) {
+        // Mejor no anotar nada que anotarle a una causa la resolución de otra.
+        console.log('[ProcuPro] no se anota: la carpeta a la vista no es la del Rol',
+          causa.rit + '-' + causa['año']);
+        return;
+      }
+      const html = modal.outerHTML;
+      const det = parsearModalCausa(html);
+
+      const lista = det.cuadernos || [];
+      const actual = lista.find(c => c.selected);
+      const cuadernos = [{
+        nombre: actual ? actual.nombre : (lista[0] ? lista[0].nombre : 'Principal'),
+        ultimaResolucion: det.ultimaResolucion || null,
+        escritos: parsearEscritos(html),
+      }];
+
+      // Los demás cuadernos sólo si el usuario lo pidió: una causa puede estar
+      // quieta en el principal y moviéndose en un apremio.
+      //
+      // Se piden por su JWT en vez de mover el select de la OJV: cambiar el
+      // select dispara un AJAX y hay que adivinar cuándo terminó — probándolo,
+      // varios cuadernos quedaban con la fecha del anterior. Pedir el modal de
+      // cada uno cuesta una petición, pero lo que se anota es exacto.
+      const map = resolverCompetencia(causa.competencia);
+      if (todosLosCuadernos && lista.length > 1 && map && map.modal) {
+        for (const cu of lista.slice(0, CAP_MAX_CUADERNOS)) {
+          if (!cu.jwt || cuadernos.some(c => c.nombre === cu.nombre)) continue;
+          const h = await fetchModalHtml(map.modal, cu.jwt, !!map.modalCaptcha);
+          if (!h) continue;
+          const d = parsearModalCausa(h);
+          cuadernos.push({
+            nombre: cu.nombre,
+            ultimaResolucion: d.ultimaResolucion || null,
+            escritos: parsearEscritos(h),
+          });
+        }
+      }
+
+      const resoluciones = cuadernos.filter(c => c.ultimaResolucion)
+        .map(c => ({ ...c.ultimaResolucion, cuaderno: c.nombre }))
+        .sort((a, b) => fechaVal(b.fecha) - fechaVal(a.fecha));
+      const escritos = [];
+      cuadernos.forEach(c => (c.escritos || []).forEach(e => escritos.push({ ...e, cuaderno: c.nombre })));
+
+      const captura = {
+        id: causa.id,
+        rit: causa.rit, 'año': causa['año'], competencia: causa.competencia,
+        caratula: det.caratula || causa.caratula || '',
+        estadoProc: det.estadoProc || '',
+        ultimaResolucion: resoluciones[0] || null,
+        resolucionesCuadernos: resoluciones,
+        escritosPorResolver: escritos,
+        capturadoEn: Date.now(),
+      };
+
+      const st = await new Promise(res => chrome.storage.local.get([CAP_KEY], res));
+      const cola = Array.isArray(st[CAP_KEY]) ? st[CAP_KEY] : [];
+      // Si la misma causa se reproduce dos veces, gana la última lectura.
+      const sinRepetir = cola.filter(x => x.id !== captura.id);
+      sinRepetir.push(captura);
+      await new Promise(res => chrome.storage.local.set({ [CAP_KEY]: sinRepetir }, res));
+    } catch (e) {
+      // Anotar es un extra: si el modal viene con otra forma, la reproducción
+      // sigue igual. Nunca debe cortar la pasada.
+      console.warn('[ProcuPro] no se pudo anotar la causa:', e.message);
+    }
+  }
+
   async function plCorrer() {
     if (plLoop) return;
     plLoop = true;
@@ -1444,6 +1626,7 @@
         }
 
         const causa = st.causas[st.idx];
+        await plLatir();
         plPintar();
 
         // Sin el formulario de "Consulta causas" no hay nada que rellenar: pasa
@@ -1496,6 +1679,9 @@
           continue;
         }
         if (st.error) { await plPatch({ error: null }); plPintar(); }
+
+        // La carpeta está abierta: aprovechar de anotar lo que muestra.
+        await plCapturar(causa, !!st.todosLosCuadernos);
 
         const motivo = await plEsperar(st.dwellMs, st.idx);
         if (motivo === 'stop')  break;
@@ -1555,6 +1741,7 @@
         .btn:hover { background: #2a3347; color: #fff; }
         .btn.main { background: #1a5fb4; color: #fff; width: 34px; height: 34px; }
         .btn.main:hover { background: #2a72cf; }
+        .btn.activo { background: #1a5fb4; color: #fff; }
         .btn svg { width: 14px; height: 14px; fill: currentColor; }
         .info { flex: 1; min-width: 0; }
         .rit {
@@ -1603,6 +1790,7 @@
           <div class="slot"><span class="estado" id="estado" style="visibility:hidden"></span></div>
           <span class="prog" id="prog"></span>
           <select class="vel" id="vel" title="Cuánto se queda en cada causa"></select>
+          <button class="btn" id="cuad" title="Revisar todos los cuadernos de cada causa (más lento)"><svg viewBox="0 0 24 24"><path d="M4 5h11v2H4zm0 4h11v2H4zm0 4h7v2H4zm13-8h3v14h-3z"/></svg></button>
           <button class="btn" id="stop" title="Detener la lista"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
         </div>
         <div class="barra"><i id="fill" style="width:0%"></i></div>
@@ -1631,6 +1819,17 @@
     sel.addEventListener('change', async () => {
       await plPatch({ dwellMs: parseInt(sel.value, 10) });
       chrome.storage.local.set({ procupro_playlist_vel: parseInt(sel.value, 10) });
+    });
+
+    // Anotar todos los cuadernos obliga a cambiar el select de la OJV y esperar
+    // su AJAX en cada uno: se anota más, pero cada causa demora más en pantalla.
+    shadow.getElementById('cuad').addEventListener('click', async () => {
+      const st = await plLeer(); if (!st) return;
+      const valor = !st.todosLosCuadernos;
+      await plPatch({ todosLosCuadernos: valor });
+      chrome.storage.local.set({ procupro_playlist_cuadernos: valor });
+      plPintar();
+      banner(valor ? 'Se anotarán todos los cuadernos de cada causa' : 'Se anotará sólo el cuaderno a la vista', true);
     });
 
     document.body.appendChild(host);
@@ -1671,6 +1870,7 @@
     $$('prog').innerHTML   = `${Math.min(st.idx + 1, st.causas.length)} / ${st.causas.length}<span class="cuenta"></span>`;
     $$('fill').style.width = `${Math.round((st.idx / st.causas.length) * 100)}%`;
     $$('vel').value        = String(st.dwellMs);
+    $$('cuad').classList.toggle('activo', !!st.todosLosCuadernos);
 
     const playing = st.estado === 'play';
     $$('play').innerHTML = playing
@@ -1693,7 +1893,8 @@
   async function plArrancar() {
     const st = await plLeer();
     if (!st || st.estado === 'stop' || !st.causas.length) { plPintar(); return; }
-    if (!st.owner) await plPatch({ owner: PL_OWNER });
+    // Se toma la lista si nadie la tiene o si su dueño dejó de latir.
+    if (!plOwnerVivo(st)) await plPatch({ owner: PL_OWNER, latido: Date.now() });
     const actual = await plLeer();
     if (actual.owner !== PL_OWNER) { plPintar(); return; }
     plPintar();
@@ -1705,7 +1906,7 @@
       if (area !== 'local' || !changes[PL_KEY]) return;
       const nueva = changes[PL_KEY].newValue;
       // Lista nueva lanzada desde el popup: reclamarla.
-      if (nueva && nueva.estado !== 'stop' && !nueva.owner) { plArrancar(); return; }
+      if (nueva && nueva.estado !== 'stop' && !plOwnerVivo(nueva)) { plArrancar(); return; }
       plPintar();
       if (nueva && nueva.owner === PL_OWNER && nueva.estado === 'play' && !plLoop) plCorrer();
     });
@@ -1715,6 +1916,16 @@
     } else {
       plArrancar();
     }
+
+    // Vigilante: si la pestaña dueña de la lista se recargó o se cerró a mitad
+    // de una tanda, su latido se detiene y esta pestaña la adopta. Sin esto la
+    // lista queda colgada para siempre —la barra pintada, el contador quieto—
+    // y la única salida es detenerla y volver a lanzarla.
+    setInterval(async () => {
+      if (plLoop) return;
+      const st = await plLeer();
+      if (st && st.estado === 'play' && st.causas.length && !plOwnerVivo(st)) plArrancar();
+    }, 5000);
   }
 
 })();

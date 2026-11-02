@@ -57,7 +57,8 @@ async function initMainScreen() {
   renderList();
   renderListas();
 
-  procesarPendientesOJV(); // causas agregadas desde el widget de la OJV
+  procesarPendientesOJV();          // causas agregadas desde el widget de la OJV
+  procesarPendientesResolucion();   // lo que anotó el reproductor mientras corría
 }
 
 
@@ -364,11 +365,17 @@ function guardarListaActual(nombre) {
 
 // Deja la lista en storage y abre/activa la pestaña de la OJV. El content
 // script la reclama y empieza a reproducir.
-function reproducir(causasArr, nombre) {
-  const lista = (causasArr || []).map(c => (c.competencia ? causaParaPlaylist(c) : c));
-  if (!lista.length) { toast('No hay causas para reproducir'); return; }
+async function reproducir(causasArr, nombre) {
+  // El reproductor recorre la OJV; las causas del TDLC no están ahí.
+  const todas = causasArr || [];
+  const lista = todas.filter(c => c.competencia !== 'TDLC').map(c => (c.competencia ? causaParaPlaylist(c) : c));
+  if (!lista.length) { toast(todas.length ? 'Las causas del TDLC no se reproducen: ábrelas con la lupa' : 'No hay causas para reproducir'); return; }
+  if (lista.length < todas.length) toast(`Se omiten ${todas.length - lista.length} causa(s) del TDLC`);
 
   const dwellMs = parseInt(($('velReproduccion') || {}).value || '2000', 10);
+  // El interruptor de "todos los cuadernos" vive en la barra de la OJV; su
+  // última elección se respeta en la lista siguiente.
+  const pref = await new Promise(res => chrome.storage.local.get(['procupro_playlist_cuadernos'], res));
   const playlist = {
     nombre: nombre || 'Filtro actual',
     causas: lista,
@@ -379,6 +386,7 @@ function reproducir(causasArr, nombre) {
     error: null,
     resumen: null,
     iniciadaEn: Date.now(),
+    todosLosCuadernos: !!pref.procupro_playlist_cuadernos,
   };
 
   chrome.storage.local.set({ procupro_playlist: playlist }, () => {
@@ -591,6 +599,20 @@ function ordenarGrupos(modo) {
 // Devuelve la plantilla activa según la vista elegida.
 function tarjetaHTML() { return vistaCompacta ? causaRowHTML : causaCardHTML; }
 
+// Línea de estado que dejó el reproductor: última resolución y escritos que
+// esperan providencia. Si la causa nunca se ha reproducido, no muestra nada.
+function estadoRevisionHTML(c) {
+  const ur = c.ultimaResolucion;
+  const escritos = Array.isArray(c.escritosPorResolver) ? c.escritosPorResolver : [];
+  if (!ur && !escritos.length) return '';
+  const cuad = (c.resolucionesCuadernos || []).length;
+  const detalle = [ur && ur.tipo, ur && ur.descripcion].filter(Boolean).join(' — ');
+  return `
+    ${ur ? `<div class="causa-res"><span class="causa-res-fecha">${escHtml(ur.fecha || '')}</span> ${escHtml(detalle)}
+      ${ur.cuaderno && cuad > 1 ? `<span class="causa-res-cuad">${escHtml(ur.cuaderno)}</span>` : ''}</div>` : ''}
+    ${escritos.length ? `<div class="causa-escritos">⏳ ${escritos.length} escrito${escritos.length > 1 ? 's' : ''} por resolver</div>` : ''}`;
+}
+
 function causaCardHTML(c) {
   const PRIOS_VALIDAS = ['alta', 'normal', 'baja'];
   const prioRaw = (c.prioridad || '').toLowerCase();
@@ -610,7 +632,7 @@ function causaCardHTML(c) {
       <div class="causa-header">
         <div style="min-width:0;flex:1">
           ${c.caratula ? `<div class="causa-caratula">${escHtml(c.caratula)}</div>` : ''}
-          <div class="causa-rit">Rol ${escHtml(c.rit)} <span class="causa-año">/ ${escHtml(String(c.año || ''))}</span></div>
+          <div class="causa-rit">Rol ${escHtml(prefijoRol(c))}${escHtml(c.rit)} <span class="causa-año">/ ${escHtml(String(c.año || ''))}</span></div>
           ${c.tribunal && c.tribunal !== 'Todos' ? `<div class="causa-meta">🏛 ${escHtml(c.tribunal)}</div>` : ''}
           ${c.cliente ? `<div class="causa-meta">👤 ${escHtml(c.cliente)}</div>` : ''}
           ${c.abogado ? `<div class="causa-meta"><svg class="ic" width="11" height="11" viewBox="0 0 24 24"><use href="#i-persona"/></svg> ${escHtml(c.abogado)}</div>` : ''}
@@ -622,6 +644,7 @@ function causaCardHTML(c) {
           <button class="btn-icon danger" data-action="eliminar" data-id="${safeId}" title="Eliminar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-tacho"/></svg></button>
         </div>
       </div>
+      ${estadoRevisionHTML(c)}
       ${c.notas ? `<div class="causa-notas">📝 ${escHtml(c.notas)}</div>` : ''}
       ${chips.length ? `<div class="causa-tags">${chips.join('')}</div>` : ''}
     </div>`;
@@ -650,7 +673,9 @@ function causaRowHTML(c) {
         <span class="row-cara">${escHtml(c.caratula || '(sin carátula)')}</span>
         ${meta ? `<span class="row-meta">${escHtml(meta)}</span>` : ''}
       </span>
-      <span class="row-rol">${escHtml(c.rit)}-${escHtml(String(c.año || ''))}</span>
+      ${(c.ultimaResolucion || {}).fecha ? `<span class="row-fecha" title="${escHtml([(c.ultimaResolucion.tipo || ''), (c.ultimaResolucion.descripcion || '')].filter(Boolean).join(' — '))}">${escHtml(c.ultimaResolucion.fecha)}</span>` : ''}
+      ${(c.escritosPorResolver || []).length ? `<span class="row-esc" title="${(c.escritosPorResolver || []).length} escrito(s) por resolver">⏳</span>` : ''}
+      <span class="row-rol">${escHtml(prefijoRol(c))}${escHtml(c.rit)}-${escHtml(String(c.año || ''))}</span>
       <span class="row-acciones">
         ${btn('autocompletar-completo', 'Autocompletar + Buscar + Abrir causa', lupa2, 'ojv2')}
         ${btn('autocompletar', 'Solo rellenar en la OJV', lupa, 'ojv')}
@@ -732,7 +757,7 @@ function actualizarTribunales() {
   sel.innerHTML = '';
   const esSuprema     = comp === 'Corte Suprema';
   const esApelaciones = comp === 'Corte Apelaciones';
-  if (esSuprema || esApelaciones) { sel.disabled = true; hint.textContent = ''; hint.className = 'tribunal-hint'; return; }
+  if (esSuprema || esApelaciones || comp === 'TDLC') { sel.disabled = true; hint.textContent = ''; hint.className = 'tribunal-hint'; return; }
   const porCorte = TRIBUNALES[comp];
   if (!comp || !porCorte) { sel.innerHTML = '<option value="">— Selecciona Competencia primero —</option>'; sel.disabled = true; hint.textContent = ''; return; }
   if (!corte) { sel.innerHTML = '<option value="">— Selecciona Corte primero —</option>'; sel.disabled = true; hint.textContent = ''; return; }
@@ -748,20 +773,42 @@ function actualizarTribunales() {
 const LIBROS_APELACIONES = ['Todos','Civil','Familia','Laboral - Cobranza','Penal','Contencioso Administrativo','Tributario Y Aduanero','Protección','Amparo','Policia Local','Exhorto','Ley De Navegación','Ambiental','Traspaso Corte Marcial','Ministro Primera Instancia Y Fuero','Com. Lib. Cond.'];
 const LIBROS_PENAL = ['Ordinaria','Exhorto','Administrativa','Extradición','Militar'];
 
+// Tribunal de Defensa de la Libre Competencia: no está en la OJV, tiene su
+// propia consulta pública (consultas.tdlc.cl). El rol lleva delante el tipo
+// de causa (C-540-2025), que en ProcuPro se guarda en "Libro / Tipo".
+// [iniciales, nombre en el buscador del TDLC, id de procedimiento]
+const TDLC_ORIGEN = 'https://consultas.tdlc.cl';
+const TDLC_TIPOS = [
+  ['C', 'Contencioso', 3],
+  ['NC', 'No Contencioso', 2],
+  ['CIP', 'Contencioso Indemnización de Perjuicios', 8],
+  ['ERN', 'Expediente Recomendación Normativa', 6],
+  ['NCA', 'Nombramiento Comisión Arbitral', 4],
+  ['RRE', 'Recurso de Revisión Especial', 9],
+  ['AE', 'Acuerdo Extrajudicial', 1],
+  ['OP', 'Autorizaciones 39, F)', 7],
+  ['39Ter', 'ART39Ter', 10],
+  ['DES-SA', 'Desarchivo', 14],
+];
+function prefijoRol(c) {
+  return c.competencia === 'TDLC' && c.libro ? c.libro + '-' : '';
+}
+
 $('f-competencia').addEventListener('change', () => {
   const comp = $('f-competencia').value;
   const esSuprema     = comp === 'Corte Suprema';
   const esApelaciones = comp === 'Corte Apelaciones';
   const esPenal       = comp === 'Penal';
-  const usaSelect     = esApelaciones || esPenal;
+  const esTDLC        = comp === 'TDLC';
+  const usaSelect     = esApelaciones || esPenal || esTDLC;
 
-  // Corte: se oculta solo para Suprema
-  $('grupo-corte').classList.toggle('campo-oculto', esSuprema);
-  if (esSuprema) $('f-corte').value = '';
+  // Corte: se oculta para Suprema y TDLC
+  $('grupo-corte').classList.toggle('campo-oculto', esSuprema || esTDLC);
+  if (esSuprema || esTDLC) $('f-corte').value = '';
 
-  // Tribunal: se oculta para Suprema y Apelaciones (Penal SÍ usa tribunal)
-  $('grupo-tribunal').classList.toggle('campo-oculto', esSuprema || esApelaciones);
-  if (esSuprema || esApelaciones) $('f-tribunal').value = '';
+  // Tribunal: se oculta para Suprema, Apelaciones y TDLC (Penal SÍ usa tribunal)
+  $('grupo-tribunal').classList.toggle('campo-oculto', esSuprema || esApelaciones || esTDLC);
+  if (esSuprema || esApelaciones || esTDLC) $('f-tribunal').value = '';
 
   // Libro/Tipo: se oculta solo para Suprema
   $('grupo-libro').classList.toggle('campo-oculto', esSuprema);
@@ -778,10 +825,17 @@ $('f-competencia').addEventListener('change', () => {
     const prev = sel.value;
     sel.innerHTML = '';
     if (esApelaciones) { const o = document.createElement('option'); o.value = ''; o.textContent = '— Seleccionar —'; sel.appendChild(o); }
-    (esPenal ? LIBROS_PENAL : LIBROS_APELACIONES).forEach(t => {
-      const o = document.createElement('option'); o.value = t; o.textContent = t; sel.appendChild(o);
-    });
-    sel.value = esPenal ? (LIBROS_PENAL.includes(prev) ? prev : 'Ordinaria') : prev;
+    if (esTDLC) {
+      TDLC_TIPOS.forEach(([ini, nombre]) => {
+        const o = document.createElement('option'); o.value = ini; o.textContent = `${ini} · ${nombre}`; sel.appendChild(o);
+      });
+      sel.value = TDLC_TIPOS.some(t => t[0] === prev) ? prev : 'C';
+    } else {
+      (esPenal ? LIBROS_PENAL : LIBROS_APELACIONES).forEach(t => {
+        const o = document.createElement('option'); o.value = t; o.textContent = t; sel.appendChild(o);
+      });
+      sel.value = esPenal ? (LIBROS_PENAL.includes(prev) ? prev : 'Ordinaria') : prev;
+    }
   }
 
   const selTipo = $('f-tipoBusqueda');
@@ -810,6 +864,7 @@ $('btnAbrirOJV').addEventListener('click', () => {
 });
 
 function handleAutocompletar(causa, completo = false) {
+  if (causa.competencia === 'TDLC') { handleAutocompletarTDLC(causa, completo); return; }
   chrome.tabs.query({ url: '*://oficinajudicialvirtual.pjud.cl/*' }, tabs => {
     if (tabs.length > 0) {
       chrome.scripting.executeScript({ target: { tabId: tabs[0].id }, func: ojvAutocompletar, args: [causa, completo] }, () => {
@@ -825,7 +880,13 @@ function handleAutocompletar(causa, completo = false) {
 }
 
 function ojvAutocompletar(causa, completo = false) {
-  function norm(s) { return s.trim().toLowerCase().replace(/[\u00ba\u00b0]/g, '\u00ba'); }
+  // Unifica el ordinal y quita acentos: la OJV mezcla "2\u00ba"/"2\u00b0" y no es
+  // consistente con las tildes ("C.A. de Chillan", "Gar. de Cha\u00f1aral").
+  function norm(s) {
+    return s.trim().toLowerCase()
+      .replace(/[\u00ba\u00b0]/g, '\u00ba')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
   function selectOpt(sel, value) {
     if (!sel || !value) return false;
     const val = norm(value);
@@ -987,6 +1048,101 @@ function ojvAutocompletar(causa, completo = false) {
     setTimeout(() => { b.style.opacity = '0'; }, 4500); setTimeout(() => b.remove(), 5100);
   }
   run();
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AUTOCOMPLETAR TDLC
+// ══════════════════════════════════════════════════════════════════════════════
+// La consulta pública del TDLC entrega la cookie de sesión en /search?proc=N,
+// que a los 1s redirige a /do_search?proc=N con el formulario. Entrar directo
+// a /do_search sin esa cookie manda al login, así que siempre se pasa por ahí.
+function handleAutocompletarTDLC(causa, completo) {
+  const tipo = TDLC_TIPOS.find(t => t[0] === causa.libro) || TDLC_TIPOS[0];
+  const url  = `${TDLC_ORIGEN}/search?proc=${tipo[2]}`;
+
+  const alCargar = tabId => {
+    const onUpd = (id, info, tab) => {
+      if (id !== tabId || info.status !== 'complete' || !(tab.url || '').includes('/do_search')) return;
+      chrome.tabs.onUpdated.removeListener(onUpd);
+      chrome.scripting.executeScript({ target: { tabId }, func: tdlcAutocompletar, args: [causa, tipo, completo] });
+    };
+    chrome.tabs.onUpdated.addListener(onUpd);
+    setTimeout(() => chrome.tabs.onUpdated.removeListener(onUpd), 30000);
+  };
+
+  chrome.tabs.query({ url: TDLC_ORIGEN + '/*' }, tabs => {
+    if (tabs.length > 0) {
+      alCargar(tabs[0].id);
+      chrome.tabs.update(tabs[0].id, { url, active: true });
+    } else {
+      chrome.tabs.create({ url }, tab => alCargar(tab.id));
+    }
+    toast(`Abriendo el TDLC: Rol ${tipo[0]}-${causa.rit}-${causa.año}…`);
+  });
+}
+
+// Corre dentro de consultas.tdlc.cl. El formulario es de Knockout: basta con
+// elegir la opción y disparar "change" para que tome el valor.
+async function tdlcAutocompletar(causa, tipo, completo) {
+  const [ini, nombre, idProc] = tipo;
+  const rol  = String(causa.rit || '').replace(/\D/g, '');
+  const anio = String(causa.año || causa.anio || '');
+  const delay = ms => new Promise(r => setTimeout(r, ms));
+  const fire  = el => { el.dispatchEvent(new Event('change', { bubbles: true })); el.dispatchEvent(new Event('input', { bubbles: true })); };
+  const elegir = (sel, texto) => {
+    const i = Array.from(sel.options).findIndex(o => o.text.trim() === texto);
+    if (i < 0) return false;
+    sel.selectedIndex = i; fire(sel); return true;
+  };
+  function banner(msg, ok) {
+    const old = document.getElementById('procupro-banner'); if (old) old.remove();
+    const b = document.createElement('div'); b.id = 'procupro-banner';
+    b.innerHTML = (ok ? '⚡' : '⚠️') + ' <strong>ProcuPro</strong> — ';
+    b.appendChild(document.createTextNode(msg));
+    Object.assign(b.style, { position: 'fixed', top: '14px', right: '14px', background: ok ? '#c9a84c' : '#c0392b', color: ok ? '#0f1117' : '#fff', fontFamily: 'sans-serif', fontSize: '13px', fontWeight: '500', padding: '11px 18px', borderRadius: '9px', boxShadow: '0 4px 24px rgba(0,0,0,.25)', zIndex: '2147483647', transition: 'opacity .5s' });
+    document.body.appendChild(b);
+    setTimeout(() => { b.style.opacity = '0'; }, 4500); setTimeout(() => b.remove(), 5100);
+  }
+
+  let sTipo = null;
+  for (let i = 0; i < 50; i++) {
+    sTipo = document.getElementById('tipo');
+    if (sTipo && sTipo.options.length > 1) break;
+    await delay(200);
+  }
+  if (!sTipo || sTipo.options.length <= 1) { banner('No se encontró el buscador del TDLC', false); return; }
+
+  const sBusqueda = document.getElementById('procedimiento');
+  if (sBusqueda) { sBusqueda.selectedIndex = 0; fire(sBusqueda); }   // "Rol"
+  elegir(sTipo, nombre);
+  const iRol = document.getElementById('rol');
+  if (iRol) { iRol.value = rol; fire(iRol); }
+  const sEra = document.getElementById('era');
+  if (sEra && anio) elegir(sEra, anio);
+
+  const rotulo = `${ini}-${rol}-${anio}`;
+  if (!completo) { banner('Rol ' + rotulo, true); return; }
+
+  // Buscar con la misma API que usa la página y abrir la causa directamente
+  try {
+    const resp = await fetch('/rest/causa/search', {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ buscar: '1', idProcedimiento: idProc, rol, era: anio || undefined }),
+    });
+    const lista = await resp.json();
+    const hit = (lista || []).find(c => (c.rolCausa || '').toLowerCase() === rotulo.toLowerCase());
+    if (hit) {
+      banner('Abriendo ' + hit.rolCausa, true);
+      location.href = `/do_search?proc=${idProc}&idCausa=${hit.id}`;
+      return;
+    }
+  } catch (_) { /* cae al botón Buscar */ }
+
+  // El botón de buscar es sólo un ícono, sin texto
+  const btnBuscar = document.querySelector('form button[type="submit"], form input[type="submit"]');
+  if (btnBuscar) btnBuscar.click();
+  banner(`${rotulo} no aparece en la consulta pública del TDLC`, false);
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1237,12 +1393,86 @@ async function procesarPendientesOJV() {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// LO QUE ANOTÓ EL REPRODUCTOR (cola de resoluciones)
+// ══════════════════════════════════════════════════════════════════════════════
+// Mientras la lista de reproducción abre cada causa, el content script lee la
+// carpeta que quedó a la vista y deja acá lo que encontró. El panel lo pega en
+// la causa: última resolución, cuadernos, escritos por resolver e historial.
+const TOPE_MOVIMIENTOS = 100;
+
+/** Identidad de un movimiento, para no anotar dos veces el mismo. */
+function firmaMovimiento(m) {
+  return [m.cuaderno || '', m.folio || '', m.fecha || '', (m.descripcion || '').slice(0, 60)].join('|');
+}
+
+let _procesandoResoluciones = false;
+async function procesarPendientesResolucion() {
+  if (_procesandoResoluciones) return;
+  _procesandoResoluciones = true;
+  try {
+    const st = await new Promise(r => chrome.storage.local.get(['procupro_pending_resolucion'], r));
+    const cola = st.procupro_pending_resolucion || [];
+    if (!cola.length) return;
+    await new Promise(r => chrome.storage.local.set({ procupro_pending_resolucion: [] }, r));
+
+    let anotadas = 0, conNovedad = 0;
+    for (const p of cola) {
+      const idx = causas.findIndex(c => c.id === p.id);
+      if (idx < 0) continue;                       // la causa se borró mientras corría la lista
+      const c = causas[idx];
+
+      const antes = (c.ultimaResolucion || {}).fecha || '';
+      const nuevos = (p.resolucionesCuadernos || []).filter(Boolean);
+
+      // Historial: se acumula lo que no estuviera anotado, de lo más nuevo a lo
+      // más viejo, con tope para no inflar la base del navegador.
+      const previos = Array.isArray(c.movimientos) ? c.movimientos : [];
+      const vistos = new Set(previos.map(firmaMovimiento));
+      const suma = previos.slice();
+      nuevos.forEach(m => {
+        const mov = { ...m, detectadoEn: p.capturadoEn || Date.now() };
+        if (vistos.has(firmaMovimiento(mov))) return;
+        vistos.add(firmaMovimiento(mov));
+        suma.push(mov);
+      });
+      const val = f => { const x = String(f || '').match(/(\d{2})\/(\d{2})\/(\d{4})/); return x ? (+x[3]) * 10000 + (+x[2]) * 100 + (+x[1]) : 0; };
+      suma.sort((a, b) => val(b.fecha) - val(a.fecha) || (b.detectadoEn || 0) - (a.detectadoEn || 0));
+
+      causas[idx] = {
+        ...c,
+        caratula: c.caratula || p.caratula || '',
+        estadoProc: p.estadoProc || c.estadoProc || '',
+        ultimaResolucion: p.ultimaResolucion || c.ultimaResolucion || null,
+        resolucionesCuadernos: nuevos.length ? nuevos : (c.resolucionesCuadernos || null),
+        escritosPorResolver: p.escritosPorResolver || [],
+        movimientos: suma.slice(0, TOPE_MOVIMIENTOS),
+        resolucionUpdatedAt: p.capturadoEn || Date.now(),
+      };
+      anotadas++;
+      const ahora = (p.ultimaResolucion || {}).fecha || '';
+      if (ahora && ahora !== antes) conNovedad++;
+    }
+
+    if (anotadas > 0) {
+      persistAndSync(() => renderList());
+      toast(`${anotadas} causa${anotadas > 1 ? 's' : ''} al día`
+        + (conNovedad ? ` · ${conNovedad} con resolución nueva` : ''));
+    }
+  } finally {
+    _procesandoResoluciones = false;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // BOOTSTRAP
 // ── Procesar pendientes del widget con el popup abierto ───────────────────────
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.procupro_pending_add && (changes.procupro_pending_add.newValue || []).length) {
     procesarPendientesOJV();
+  }
+  if (changes.procupro_pending_resolucion && (changes.procupro_pending_resolucion.newValue || []).length) {
+    procesarPendientesResolucion();
   }
 });
 

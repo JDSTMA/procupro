@@ -391,6 +391,21 @@ header {
 .causa-rit { font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--accent); margin-top: 3px; }
 .causa-año { color: var(--hint); font-weight: 400; }
 .causa-meta { font-size: 11px; color: var(--hint); margin-top: 3px; display: flex; align-items: center; gap: 4px; }
+
+/* ══ ESTADO DE REVISIÓN (lo que anotó el reproductor) ═════════════════ */
+.causa-res {
+  margin-top: 6px; font-size: 10.5px; color: var(--muted); line-height: 1.45;
+  background: var(--surface-2); border-radius: 5px; padding: 4px 7px;
+}
+.causa-res-fecha { font-family: 'JetBrains Mono', monospace; color: var(--text); font-weight: 500; }
+.causa-res-cuad  { color: var(--hint); }
+.causa-escritos  { margin-top: 4px; font-size: 10px; color: var(--warn); font-weight: 500; }
+.row-fecha {
+  font-family: 'JetBrains Mono', monospace; font-size: 9.5px; color: var(--hint);
+  flex-shrink: 0; white-space: nowrap;
+}
+.row-esc { font-size: 9.5px; flex-shrink: 0; }
+.causa-row:hover .row-fecha, .causa-row:hover .row-esc { display: none; }
 .causa-notas {
   font-size: 11px; color: var(--hint); margin-top: 3px; font-style: italic;
   overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical;
@@ -834,7 +849,7 @@ footer.watermark {
       <select id="filtroPrioridad"><option value="">Prioridad</option><option>Alta</option><option>Normal</option><option>Baja</option></select>
     </div>
     <div class="filter-extra">
-      <select id="filtroCompetencia"><option value="">Competencia</option><option>Civil</option><option>Laboral</option><option>Cobranza</option><option>Penal</option><option>Corte Suprema</option><option>Corte Apelaciones</option></select>
+      <select id="filtroCompetencia"><option value="">Competencia</option><option>Civil</option><option>Laboral</option><option>Cobranza</option><option>Penal</option><option>Corte Suprema</option><option>Corte Apelaciones</option><option value="TDLC">TDLC (Libre Competencia)</option></select>
       <select id="filtroCorte"><option value="">Corte</option></select>
       <select id="filtroAño"><option value="">Año</option></select>
     </div>
@@ -912,7 +927,7 @@ footer.watermark {
     <div class="section-label">Campos OJV</div>
     <div class="form-group">
       <label>Competencia</label>
-      <select id="f-competencia"><option value="">— Seleccionar —</option><option>Civil</option><option>Laboral</option><option>Cobranza</option><option>Penal</option><option>Corte Suprema</option><option>Corte Apelaciones</option></select>
+      <select id="f-competencia"><option value="">— Seleccionar —</option><option>Civil</option><option>Laboral</option><option>Cobranza</option><option>Penal</option><option>Corte Suprema</option><option>Corte Apelaciones</option><option value="TDLC">TDLC (Libre Competencia)</option></select>
     </div>
     <div class="form-group" id="grupo-corte">
       <label>Corte</label>
