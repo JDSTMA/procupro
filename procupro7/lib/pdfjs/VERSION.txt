@@ -1,0 +1,1 @@
+pdfjs-dist 4.10.38 (Mozilla, Apache-2.0). Copiado tal cual desde npm; solo se usa para extraer el texto de las resoluciones.

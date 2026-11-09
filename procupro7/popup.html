@@ -400,6 +400,23 @@ header {
 .causa-res-fecha { font-family: 'JetBrains Mono', monospace; color: var(--text); font-weight: 500; }
 .causa-res-cuad  { color: var(--hint); }
 .causa-escritos  { margin-top: 4px; font-size: 10px; color: var(--warn); font-weight: 500; }
+
+/* ══ RESOLUCIÓN LEÍDA (texto + resumen automático) ════════════════════ */
+.causa-resumen {
+  margin-top: 6px; font-size: 11px; color: var(--text); line-height: 1.5;
+  border-left: 2px solid var(--accent-mid); padding: 2px 0 2px 8px;
+}
+.causa-resumen-et   { font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+.causa-resumen-hint { color: var(--hint); font-size: 10px; }
+.causa-resumen-btn {
+  font: inherit; font-size: 10.5px; color: var(--accent); background: var(--accent-dim);
+  border: 1px solid var(--accent-mid); border-radius: 5px; padding: 2px 8px; cursor: pointer;
+}
+.causa-resumen-det summary { font-size: 10px; color: var(--accent); cursor: pointer; margin-top: 3px; }
+.causa-resumen-texto {
+  margin-top: 4px; max-height: 220px; overflow: auto; white-space: pre-wrap;
+  font-size: 10.5px; color: var(--muted); background: var(--surface-2); border-radius: 5px; padding: 6px 8px;
+}
 .row-fecha {
   font-family: 'JetBrains Mono', monospace; font-size: 9.5px; color: var(--hint);
   flex-shrink: 0; white-space: nowrap;

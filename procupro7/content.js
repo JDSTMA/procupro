@@ -643,6 +643,7 @@
     // ── Última resolución — buscar tabla de historial ─────────────────────────
     // La tabla tiene encabezados que incluyen "Resolución", "Folio" o "Fecha"
     let ultimaResolucion = null;
+    let docResolucion = null;   // { folio, fecha, descripcion, action, params } — no se guarda en la causa
     const tables = doc.querySelectorAll('table');
     for (const tbl of tables) {
       const headers = Array.from(tbl.querySelectorAll('th')).map(h => h.textContent.trim().toLowerCase());
@@ -712,6 +713,31 @@
         descripcion: limpiar(descRaw),
         fecha:       fechaRes || '',
       };
+
+      // Documento de la resolución más reciente (sólo Civil, por ahora). En la
+      // columna "Doc." cada folio trae un <form> POST: `docuS.php` son las
+      // resoluciones del tribunal y `docuN.php` los escritos de las partes. Se
+      // busca la fila de folio más alto que tenga un docuS — puede no ser la
+      // última fila si lo último que entró fue un escrito.
+      if (usarFolio) {
+        let mejor = null, mejorFolio = -1;
+        for (const r of dataRows) {
+          const f = r.querySelector('form[action*="docuS.php"]');
+          if (!f) continue;
+          const v = valorDe(r);
+          if (v <= mejorFolio) continue;
+          const cs = Array.from(r.cells).map(c => c.textContent.trim());
+          mejorFolio = v;
+          mejor = {
+            folio: cs[idxFolio] || '',
+            fecha: idxFecha >= 0 ? ((cs[idxFecha] || '').match(/\d{2}\/\d{2}\/\d{4}/) || [''])[0] : '',
+            descripcion: limpiar(idxDesc >= 0 ? cs[idxDesc] : ''),
+            action: f.getAttribute('action') || '',
+            params: Object.fromEntries(Array.from(f.querySelectorAll('input[name]')).map(i => [i.name, i.value])),
+          };
+        }
+        docResolucion = mejor;
+      }
       break;
     }
 
@@ -736,7 +762,7 @@
                 '| estadoProc:', estadoProc, '| cuadernos:', cuadernos.length,
                 '| ultimaResolucion:', ultimaResolucion);
 
-    return { caratula, fechaIng, estadoProc, etapa, ultimaResolucion, cuadernos };
+    return { caratula, fechaIng, estadoProc, etapa, ultimaResolucion, cuadernos, docResolucion };
   }
 
   // Tabla "Escritos por Resolver" del modal: lo que está ingresado y el tribunal
@@ -2434,6 +2460,7 @@
       nombre: actual ? actual.nombre : (lista[0] ? lista[0].nombre : 'Principal'),
       ultimaResolucion: det.ultimaResolucion || null,
       escritos: parsearEscritos(html),
+      doc: det.docResolucion || null,
     }];
     for (const cu of lista.slice(0, REV_MAX_CUADERNOS)) {
       if (revDetener) break;
@@ -2441,7 +2468,23 @@
       const h = await pedirModal(cu.jwt);
       if (!h) { cuadernos.push({ nombre: cu.nombre, ultimaResolucion: null, escritos: [], fallido: true }); continue; }
       const d = parsearModalCausa(h);
-      cuadernos.push({ nombre: cu.nombre, ultimaResolucion: d.ultimaResolucion || null, escritos: parsearEscritos(h) });
+      cuadernos.push({ nombre: cu.nombre, ultimaResolucion: d.ultimaResolucion || null, escritos: parsearEscritos(h), doc: d.docResolucion || null });
+    }
+
+    // Resolución más reciente con documento, entre todos los cuadernos. Sólo se
+    // descarga si el panel lo permite para esta causa (_docPermitido) y si no
+    // es la misma que ya se leyó la vez anterior (_docFirma).
+    let docPendiente = '';
+    if (map.cod === '3' && causa._docPermitido && !revDetener) {
+      const docs = cuadernos.filter(c => c.doc && c.doc.action)
+        .map(c => ({ ...c.doc, cuaderno: c.nombre }))
+        .sort((a, b) => fechaVal(b.fecha) - fechaVal(a.fecha) || (+b.folio || 0) - (+a.folio || 0));
+      const d = docs[0];
+      const firma = d ? [d.cuaderno, d.folio, d.fecha].join('|') : '';
+      if (d && firma !== (causa._docFirma || '')) {
+        const ok = await revBajarDoc(causa.id, d, firma);
+        if (ok) docPendiente = firma;
+      }
     }
 
     const conFecha = cuadernos.filter(c => c.ultimaResolucion)
@@ -2459,7 +2502,51 @@
       resolucionesCuadernos: conFecha,
       cuadernos: cuadernos.map(c => ({ nombre: c.nombre, ultimaResolucion: c.ultimaResolucion, fallido: !!c.fallido })),
       escritosPorResolver: escritos,
+      docPendiente,
     };
+  }
+
+  // ── Documento de la última resolución ────────────────────────────────────
+  // Se baja el PDF con la misma sesión de la OJV y se deja en storage bajo una
+  // clave propia por causa (`procupro_doc_<id>`). El panel lo toma, extrae el
+  // texto (pdf.js), lo resume si hay modelo local, y borra la clave. No va
+  // dentro de `procupro_revision` para no inflar esa clave con PDFs.
+  const DOC_PREFIJO = 'procupro_doc_';
+  const DOC_MAX_BYTES = 1.5 * 1024 * 1024;
+  const DOC_MAX_POR_REVISION = 40;
+
+  async function revBajarDoc(causaId, d, firma) {
+    if (!ctxOk()) return false;
+    if (revEstado) {
+      revEstado.docs = revEstado.docs || 0;
+      if (revEstado.docs >= DOC_MAX_POR_REVISION) return false;
+    }
+    try {
+      const action = '/' + String(d.action).replace(/^\/+/, '');
+      if (!/^\/ADIR_871\/[a-z]+\/documentos\/docuS\.php$/i.test(action)) return false;
+      const resp = await fetchT(action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        credentials: 'include',
+        body: new URLSearchParams(d.params || {}).toString(),
+      }, 30000);
+      if (!resp.ok || !/pdf/i.test(resp.headers.get('content-type') || '')) return false;
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      if (!buf.length || buf.length > DOC_MAX_BYTES) return false;
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+      await new Promise(res => chrome.storage.local.set({
+        [DOC_PREFIJO + causaId]: {
+          firma, folio: d.folio, fecha: d.fecha, descripcion: d.descripcion || '',
+          cuaderno: d.cuaderno || '', b64: btoa(bin), en: Date.now(),
+        },
+      }, res));
+      if (revEstado) revEstado.docs++;
+      return true;
+    } catch (e) {
+      console.warn('[ProcuPro] no se pudo bajar la resolución:', e && e.message);
+      return false;
+    }
   }
 
   async function revLeer() {

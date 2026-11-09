@@ -81,6 +81,7 @@ async function initMainScreen() {
   procesarPendientesResolucion();   // lo que anotó el reproductor mientras corría
   busIniciar();                     // búsqueda por nombre en curso o terminada
   revIniciar();                     // revisión en curso o resultados sin aplicar
+  docIniciar();                     // resoluciones bajadas por la revisión, sin leer aún
 }
 
 
@@ -649,13 +650,14 @@ function tarjetaHTML() { return vistaCompacta ? causaRowHTML : causaCardHTML; }
 function estadoRevisionHTML(c) {
   const ur = c.ultimaResolucion;
   const escritos = Array.isArray(c.escritosPorResolver) ? c.escritosPorResolver : [];
-  if (!ur && !escritos.length) return '';
+  if (!ur && !escritos.length) return resolucionDocHTML(c);
   const cuad = (c.resolucionesCuadernos || []).length;
   const detalle = [ur && ur.tipo, ur && ur.descripcion].filter(Boolean).join(' — ');
   return `
     ${ur ? `<div class="causa-res"><span class="causa-res-fecha">${escHtml(ur.fecha || '')}</span> ${escHtml(detalle)}
       ${ur.cuaderno && cuad > 1 ? `<span class="causa-res-cuad">${escHtml(ur.cuaderno)}</span>` : ''}</div>` : ''}
-    ${escritos.length ? `<div class="causa-escritos">⏳ ${escritos.length} escrito${escritos.length > 1 ? 's' : ''} por resolver</div>` : ''}`;
+    ${escritos.length ? `<div class="causa-escritos">⏳ ${escritos.length} escrito${escritos.length > 1 ? 's' : ''} por resolver</div>` : ''}
+    ${resolucionDocHTML(c)}`;
 }
 
 function causaCardHTML(c) {
@@ -793,6 +795,15 @@ $('causaList').addEventListener('click', e => {
   if (!causa) return;
   if (action === 'visto') { e.stopPropagation(); marcarVista(causa); return; }
   if (action === 'revisar') { e.stopPropagation(); revisar([causa]); return; }
+  if (action === 'resumir') {
+    e.stopPropagation();
+    // El clic es el gesto que Chrome exige para descargar el modelo la primera vez.
+    iaActualizarEstado().then(st => {
+      if (st === 'unavailable') { toast('Este Chrome no tiene el modelo local disponible', 'error'); renderList(); return; }
+      resumirCausa(causa.id, true);
+    });
+    return;
+  }
   // Abrir la causa en la OJV cuenta como haberla visto.
   if (action === 'autocompletar' || action === 'autocompletar-completo') marcarVista(causa);
   if (action === 'autocompletar') handleAutocompletar(causa, false);
@@ -2195,7 +2206,17 @@ function marcarVista(c) {
 
 async function revisar(lista) {
   if (revEstado && revEstado.estado === 'run') { toast('Ya hay una revisión en curso', 'error'); return; }
-  const causasRev = (lista || []).filter(c => c.competencia !== 'TDLC').map(causaParaPlaylist);
+  const filtradas = (lista || []).filter(c => c.competencia !== 'TDLC');
+  // Leer la última resolución cuesta una descarga extra a la OJV por causa, así
+  // que se limita: sólo si la causa ya tenía revisión previa (o sea, lo que
+  // llegue es un movimiento de verdad) o si se revisa una sola a mano. Y sólo
+  // si es otra resolución que la ya leída (_docFirma).
+  const unaSola = filtradas.length === 1;
+  const causasRev = filtradas.map(c => ({
+    ...causaParaPlaylist(c),
+    _docFirma: (c.resolucionDoc && c.resolucionDoc.firma) || '',
+    _docPermitido: unaSola || !!c.ultimaResolucion || (Array.isArray(c.cuadernos) && c.cuadernos.length > 0),
+  }));
   if (!causasRev.length) { toast('No hay causas de la OJV para revisar', 'error'); return; }
   const estado = {
     id: generateId(), estado: 'run', causas: causasRev, idx: 0, resultados: {},
@@ -2304,3 +2325,197 @@ chrome.storage.onChanged.addListener((changes, area) => {
   revPintar();
 });
 setInterval(() => { if (revEstado && revEstado.estado === 'run' && !revEstado.owner) revPintar(); }, 5000);
+
+// ══════════════════════════════════════════════════════════════════════════════
+// LECTURA Y RESUMEN DE LA ÚLTIMA RESOLUCIÓN (prototipo, sólo Civil)
+// ══════════════════════════════════════════════════════════════════════════════
+// Durante la revisión, la pestaña de la OJV baja el PDF de la resolución más
+// reciente (sólo si es nueva) y lo deja en `procupro_doc_<id>`. Aquí se extrae
+// el texto con pdf.js —incluido en la extensión, no se carga de internet— y, si
+// Chrome tiene su modelo local (Gemini Nano, Prompt API), se resume. Nada sale
+// del equipo. Sin modelo, la ficha muestra igual el texto de la resolución.
+//
+// El resumen es una ayuda para leer rápido, no un reemplazo: la ficha siempre
+// lo rotula como automático y deja el texto completo a un clic. A propósito no
+// se le pide calcular plazos.
+var DOC_PREFIJO = 'procupro_doc_';
+var DOC_TEXTO_MAX = 12000;
+const IA_OPC = {
+  expectedInputs:  [{ type: 'text', languages: ['es'] }],
+  expectedOutputs: [{ type: 'text', languages: ['es'] }],
+};
+const IA_SISTEMA = [
+  'Eres asistente de un abogado chileno. Recibes el texto de una resolución de un tribunal civil.',
+  'Responde en español, en una o dos frases breves, qué resuelve u ordena el tribunal',
+  '(por ejemplo: tiene presente, da traslado, cita a audiencia, recibe la causa a prueba, aprueba un avenimiento, archiva).',
+  'Si está claro, di a qué escrito o a qué parte se refiere.',
+  'No calcules plazos ni fechas de vencimiento, no des consejos y no agregues nada que no esté en el texto.',
+  'Ignora los encabezados (foja, nomenclatura, juzgado, rol, caratulado), la firma y la constancia de notificación por el estado diario.',
+].join(' ');
+
+// `var` a propósito: renderList() puede pintar una ficha con resolucionDoc
+// antes de que el script termine de evaluarse, y con let/const eso sería un
+// error de zona muerta temporal.
+var _docListo = false;
+var _docCola = Promise.resolve();
+var _pdfjs = null;
+var _iaEstado = 'unavailable';    // unavailable | downloadable | downloading | available
+var _iaSesion = null;
+var _resumiendo = new Set();
+
+async function cargarPdfjs() {
+  if (_pdfjs) return _pdfjs;
+  const m = await import('./lib/pdfjs/pdf.min.mjs');
+  m.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('lib/pdfjs/pdf.worker.min.mjs');
+  _pdfjs = m;
+  return m;
+}
+
+async function textoDePdf(b64) {
+  const pdfjs = await cargarPdfjs();
+  const bin = atob(b64);
+  const data = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
+  const pdf = await pdfjs.getDocument({ data, isEvalSupported: false, disableFontFace: true }).promise;
+  try {
+    const partes = [];
+    for (let p = 1; p <= Math.min(pdf.numPages, 40); p++) {
+      const c = await (await pdf.getPage(p)).getTextContent();
+      partes.push(c.items.map(it => (it.str || '') + (it.hasEOL ? '\n' : '')).join(''));
+    }
+    return partes.join('\n')
+      .replace(/[ \t\u00a0]+/g, ' ')
+      .replace(/ *\n */g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  } finally {
+    pdf.destroy();
+  }
+}
+
+// Las resoluciones típicas son cortas. En una sentencia larga lo que resuelve
+// está al final: se manda el comienzo y el final, no sólo el comienzo.
+function recortarParaIA(t) {
+  if (t.length <= 6000) return t;
+  return t.slice(0, 2000) + '\n[…]\n' + t.slice(-4000);
+}
+
+async function iaActualizarEstado() {
+  try {
+    _iaEstado = (typeof LanguageModel !== 'undefined') ? await LanguageModel.availability(IA_OPC) : 'unavailable';
+  } catch (_) { _iaEstado = 'unavailable'; }
+  return _iaEstado;
+}
+
+async function iaResumir(texto) {
+  if (!_iaSesion) {
+    _iaSesion = await LanguageModel.create({
+      ...IA_OPC,
+      initialPrompts: [{ role: 'system', content: IA_SISTEMA }],
+      monitor(m) {
+        m.addEventListener('downloadprogress', e => {
+          _iaEstado = e.loaded >= 1 ? 'available' : 'downloading';
+          toast(e.loaded >= 1 ? 'Modelo local listo' : `Descargando el modelo local… ${Math.round(e.loaded * 100)}%`);
+        });
+      },
+    });
+    _iaEstado = 'available';
+  }
+  const s = await _iaSesion.clone();   // cada resolución en limpio, sin arrastrar las anteriores
+  try {
+    return String(await s.prompt(`Resolución:\n"""\n${recortarParaIA(texto)}\n"""`)).trim();
+  } finally {
+    s.destroy();
+  }
+}
+
+function actualizarResolucionDoc(id, cambios) {
+  const i = causas.findIndex(c => c.id === id);
+  if (i < 0) return false;
+  causas[i] = { ...causas[i], resolucionDoc: { ...(causas[i].resolucionDoc || {}), ...cambios } };
+  return true;
+}
+
+async function resumirCausa(id, avisar) {
+  const c = causas.find(x => x.id === id);
+  const rd = c && c.resolucionDoc;
+  if (!rd || !rd.texto || _resumiendo.has(id)) return;
+  _resumiendo.add(id);
+  renderList();
+  try {
+    const resumen = await iaResumir(rd.texto);
+    const actual = (causas.find(x => x.id === id) || {}).resolucionDoc;
+    // Si mientras tanto llegó otra resolución, este resumen ya no corresponde.
+    if (actual && actual.firma === rd.firma && resumen) {
+      actualizarResolucionDoc(id, { resumen: resumen.slice(0, 600), resumenEn: Date.now() });
+      persistAndSync();
+    }
+  } catch (e) {
+    if (avisar) toast('No se pudo resumir: ' + (e && e.message || e), 'error');
+    else console.warn('[ProcuPro] resumen:', e);
+  } finally {
+    _resumiendo.delete(id);
+    renderList();
+  }
+}
+
+async function docProcesar(clave, item) {
+  const id = clave.slice(DOC_PREFIJO.length);
+  const borrar = () => new Promise(r => chrome.storage.local.remove([clave], r));
+  if (!item || !item.b64 || !causas.some(c => c.id === id)) { await borrar(); return; }
+
+  let texto = '', error = '';
+  try { texto = await textoDePdf(item.b64); }
+  catch (e) { error = 'No se pudo leer el PDF'; console.warn('[ProcuPro] pdf:', e); }
+  if (!texto && !error) error = 'El PDF no trae texto (¿escaneado?)';
+
+  const ok = actualizarResolucionDoc(id, {
+    firma: item.firma, folio: item.folio || '', fecha: item.fecha || '',
+    descripcion: item.descripcion || '', cuaderno: item.cuaderno || '',
+    texto: texto.slice(0, DOC_TEXTO_MAX), error, leidaEn: Date.now(),
+    resumen: '', resumenEn: null,
+  });
+  await borrar();
+  if (!ok) return;
+  renderList();
+  persistAndSync();
+  if (texto && (await iaActualizarEstado()) === 'available') await resumirCausa(id, false);
+}
+
+function docEncolar(clave, item) {
+  _docCola = _docCola.then(() => docProcesar(clave, item)).catch(e => console.warn('[ProcuPro] doc:', e));
+}
+
+async function docIniciar() {
+  _docListo = true;
+  iaActualizarEstado().then(() => renderList());
+  const todo = await new Promise(res => chrome.storage.local.get(null, res));
+  Object.keys(todo).filter(k => k.startsWith(DOC_PREFIJO)).forEach(k => docEncolar(k, todo[k]));
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !_docListo) return;
+  for (const [k, ch] of Object.entries(changes)) {
+    if (k.startsWith(DOC_PREFIJO) && ch.newValue) docEncolar(k, ch.newValue);
+  }
+});
+
+function resolucionDocHTML(c) {
+  const rd = c.resolucionDoc;
+  if (!rd || (!rd.texto && !rd.error)) return '';
+  const safeId = escHtml(c.id);
+  const et = ['Resolución', rd.folio ? 'folio ' + rd.folio : '', rd.fecha].filter(Boolean).join(' · ');
+  let cuerpo;
+  if (_resumiendo && _resumiendo.has(c.id)) cuerpo = '<span class="causa-resumen-hint">Resumiendo…</span>';
+  else if (rd.resumen)        cuerpo = `${escHtml(rd.resumen)} <span class="causa-resumen-hint" title="Generado en tu equipo por el modelo local de Chrome. Puede equivocarse: revisa el texto.">· resumen automático</span>`;
+  else if (rd.error)          cuerpo = `<span class="causa-resumen-hint">${escHtml(rd.error)}</span>`;
+  else if (_iaEstado !== 'unavailable')
+                              cuerpo = `<button class="causa-resumen-btn" data-action="resumir" data-id="${safeId}">Resumir con IA</button>`;
+  else                        cuerpo = '<span class="causa-resumen-hint">Texto disponible (este Chrome no tiene modelo local para resumir).</span>';
+  return `
+    <div class="causa-resumen">
+      <div class="causa-resumen-et">${escHtml(et)}${rd.descripcion ? ' — ' + escHtml(rd.descripcion) : ''}</div>
+      <div>${cuerpo}</div>
+      ${rd.texto ? `<details class="causa-resumen-det"><summary>Ver texto</summary><div class="causa-resumen-texto">${escHtml(rd.texto)}</div></details>` : ''}
+    </div>`;
+}
