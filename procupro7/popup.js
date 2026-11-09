@@ -2349,6 +2349,7 @@ const IA_SISTEMA = [
   'Responde en español, en una o dos frases breves, qué resuelve u ordena el tribunal',
   '(por ejemplo: tiene presente, da traslado, cita a audiencia, recibe la causa a prueba, aprueba un avenimiento, archiva).',
   'Si está claro, di a qué escrito o a qué parte se refiere.',
+  'No repitas el rol, la carátula ni el tribunal: el abogado ya los ve en la ficha.',
   'No calcules plazos ni fechas de vencimiento, no des consejos y no agregues nada que no esté en el texto.',
   'Ignora los encabezados (foja, nomenclatura, juzgado, rol, caratulado), la firma y la constancia de notificación por el estado diario.',
 ].join(' ');
@@ -2362,6 +2363,7 @@ var _pdfjs = null;
 var _iaEstado = 'unavailable';    // unavailable | downloadable | downloading | available
 var _iaSesion = null;
 var _resumiendo = new Set();
+var _textoAbierto = new Set();   // fichas con "Ver texto" desplegado: sobreviven al repintado
 
 async function cargarPdfjs() {
   if (_pdfjs) return _pdfjs;
@@ -2504,7 +2506,11 @@ function resolucionDocHTML(c) {
   const rd = c.resolucionDoc;
   if (!rd || (!rd.texto && !rd.error)) return '';
   const safeId = escHtml(c.id);
-  const et = ['Resolución', rd.folio ? 'folio ' + rd.folio : '', rd.fecha].filter(Boolean).join(' · ');
+  // Si es la misma resolución que ya muestra la línea gris de arriba, no se
+  // repite fecha y descripción: basta con rotular el bloque.
+  const ur = c.ultimaResolucion || {};
+  const misma = ur.fecha === rd.fecha && (!ur.folio || ur.folio === rd.folio);
+  const et = misma ? '' : ['Resolución', rd.folio ? 'folio ' + rd.folio : '', rd.fecha].filter(Boolean).join(' · ') + (rd.descripcion ? ' — ' + rd.descripcion : '');
   let cuerpo;
   if (_resumiendo && _resumiendo.has(c.id)) cuerpo = '<span class="causa-resumen-hint">Resumiendo…</span>';
   else if (rd.resumen)        cuerpo = `${escHtml(rd.resumen)} <span class="causa-resumen-hint" title="Generado en tu equipo por el modelo local de Chrome. Puede equivocarse: revisa el texto.">· resumen automático</span>`;
@@ -2514,8 +2520,15 @@ function resolucionDocHTML(c) {
   else                        cuerpo = '<span class="causa-resumen-hint">Texto disponible (este Chrome no tiene modelo local para resumir).</span>';
   return `
     <div class="causa-resumen">
-      <div class="causa-resumen-et">${escHtml(et)}${rd.descripcion ? ' — ' + escHtml(rd.descripcion) : ''}</div>
+      ${et ? `<div class="causa-resumen-et">${escHtml(et)}</div>` : ''}
       <div>${cuerpo}</div>
-      ${rd.texto ? `<details class="causa-resumen-det"><summary>Ver texto</summary><div class="causa-resumen-texto">${escHtml(rd.texto)}</div></details>` : ''}
+      ${rd.texto ? `<details class="causa-resumen-det" data-id="${safeId}"${(_textoAbierto && _textoAbierto.has(c.id)) ? ' open' : ''}><summary>Ver texto</summary><div class="causa-resumen-texto">${escHtml(rd.texto)}</div></details>` : ''}
     </div>`;
 }
+
+// `toggle` no burbujea: se escucha en captura.
+$('causaList').addEventListener('toggle', e => {
+  const d = e.target;
+  if (!d.classList || !d.classList.contains('causa-resumen-det')) return;
+  if (d.open) _textoAbierto.add(d.dataset.id); else _textoAbierto.delete(d.dataset.id);
+}, true);
