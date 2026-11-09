@@ -30,15 +30,36 @@
       { source: 'procupro-page', type: 'CAPTCHA_TOKEN', id: d.id, token: token || '' }, '*'
     );
 
-    try {
-      if (typeof grecaptcha === 'undefined' || !grecaptcha.execute) { reply(''); return; }
-      grecaptcha.ready(function () {
-        grecaptcha.execute(getSiteKey(), { action: d.action || 'validate_captcha_rit' })
-          .then(reply)
-          .catch(function () { reply(''); });
-      });
-    } catch (_) { reply(''); }
+    const ejecutar = function () {
+      try {
+        grecaptcha.ready(function () {
+          grecaptcha.execute(getSiteKey(), { action: d.action || 'validate_captcha_rit' })
+            .then(reply)
+            .catch(function () { reply(''); });
+        });
+      } catch (_) { reply(''); }
+    };
+
+    if (typeof grecaptcha !== 'undefined' && grecaptcha.execute) { ejecutar(); return; }
+    // Hay páginas de la OJV que no cargan reCAPTCHA (la home, por ejemplo). Se
+    // carga la misma librería con la clave pública del sitio, como lo haría el
+    // formulario de consulta. Si tampoco así está disponible, token vacío.
+    cargarRecaptcha(function (ok) { if (ok) ejecutar(); else reply(''); });
   });
+
+  let _cargando = null;
+  function cargarRecaptcha(cb) {
+    if (!_cargando) {
+      _cargando = new Promise(function (resolve) {
+        const s = document.createElement('script');
+        s.src = 'https://www.google.com/recaptcha/api.js?render=' + getSiteKey();
+        s.onload = function () { resolve(typeof grecaptcha !== 'undefined' && !!grecaptcha.execute); };
+        s.onerror = function () { _cargando = null; resolve(false); };
+        (document.head || document.documentElement).appendChild(s);
+      });
+    }
+    _cargando.then(cb);
+  }
 
   // Avisar al content script que el puente quedó listo
   window.postMessage({ source: 'procupro-page', type: 'BRIDGE_READY' }, '*');

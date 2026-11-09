@@ -7,8 +7,28 @@ let editingId = null, deleteTargetId = null;
 // Filtros combinables (multi-dimensión)
 let filtroTags = [], filtroPrioridad = '', filtroAbogado = '';
 let filtroCompetencia = '', filtroCorte = '', filtroAño = '';
+let filtroNovedad = false;            // sólo las causas con novedad sin ver
+let filtroMovimiento = '';           // '' | '1' (hoy) | '3' | '7' | '30': días hacia atrás
+
+// Fecha (AAAAMMDD) del movimiento más reciente que se conoce de la causa, en
+// cualquier cuaderno: resoluciones (Fec. Trámite) y escritos por resolver
+// (fecha de ingreso). 0 si nunca se ha revisado.
+function ddmmNum(f) { const x = String(f || '').match(/(\d{2})\/(\d{2})\/(\d{4})/); return x ? (+x[3]) * 10000 + (+x[2]) * 100 + (+x[1]) : 0; }
+function ultimoMovNum(c) {
+  let m = ddmmNum(c.ultimaResolucion && c.ultimaResolucion.fecha);
+  (c.resolucionesCuadernos || []).forEach(r => { m = Math.max(m, ddmmNum(r && r.fecha)); });
+  (c.escritosPorResolver || []).forEach(e => { m = Math.max(m, ddmmNum(e && e.fechaIngreso)); });
+  return m;
+}
+// AAAAMMDD de hace (dias - 1) días: dias=1 es hoy.
+function desdeNum(dias) {
+  const d = new Date(); d.setDate(d.getDate() - (dias - 1));
+  return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate();
+}
+// Icono del botón "revisar esta causa" (flecha circular).
+const ICONO_REVISAR = '<svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
 let agruparPor = '';                 // '' | tag | competencia | corte | tribunal | abogado | cliente | año | prioridad
-let ordenPor   = 'prioridad';        // prioridad | reciente | antigua | caratula | manual
+let ordenPor   = 'prioridad';        // prioridad | movimiento | reciente | antigua | caratula | manual
 let ordenManual = [];                // ids de causa en el orden fijado a mano
 let vistaCompacta = false;           // false = tarjetas, true = lista tipo carpeta
 let gruposColapsados = new Set();     // nombres de grupos colapsados
@@ -59,6 +79,8 @@ async function initMainScreen() {
 
   procesarPendientesOJV();          // causas agregadas desde el widget de la OJV
   procesarPendientesResolucion();   // lo que anotó el reproductor mientras corría
+  busIniciar();                     // búsqueda por nombre en curso o terminada
+  revIniciar();                     // revisión en curso o resultados sin aplicar
 }
 
 
@@ -205,7 +227,7 @@ function snapshotFiltros() {
     filtros: {
       tags: [...filtroTags], abogado: filtroAbogado, prioridad: filtroPrioridad,
       competencia: filtroCompetencia, corte: filtroCorte,
-      'año': filtroAño, q: $('searchInput').value,
+      'año': filtroAño, movimiento: filtroMovimiento, q: $('searchInput').value,
     },
     agruparPor,
     ordenPor,
@@ -219,6 +241,7 @@ function aplicarVista(v) {
   filtroCompetencia = f.competencia || '';
   filtroCorte       = f.corte       || '';
   filtroAño         = f['año']      || '';
+  filtroMovimiento  = f.movimiento || '';
   agruparPor        = v.agruparPor  || '';
   ordenPor          = v.ordenPor    || 'prioridad';
   // Reflejar en los controles
@@ -228,6 +251,7 @@ function aplicarVista(v) {
   $('filtroCompetencia').value= filtroCompetencia;
   $('filtroCorte').value      = filtroCorte;
   $('filtroAño').value        = filtroAño;
+  $('filtroMovimiento').value = filtroMovimiento;
   $('agruparPor').value       = agruparPor;
   $('ordenPor').value         = ordenPor;
   gruposColapsados.clear();
@@ -316,6 +340,9 @@ function actualizarPlayCount() {
   const n = (typeof filteredCausas !== 'undefined' && filteredCausas) ? filteredCausas.length : 0;
   const el = $('playCount'); if (el) el.textContent = String(n);
   const btn = $('btnReproducir'); if (btn) btn.disabled = n === 0;
+  const nr = (filteredCausas || []).filter(c => c.competencia !== 'TDLC').length;
+  const rc = $('revCount'); if (rc) rc.textContent = String(nr);
+  const rb = $('btnRevisar'); if (rb) rb.disabled = nr === 0;
 }
 
 function renderListas() {
@@ -389,14 +416,23 @@ async function reproducir(causasArr, nombre) {
     todosLosCuadernos: !!pref.procupro_playlist_cuadernos,
   };
 
-  chrome.storage.local.set({ procupro_playlist: playlist }, () => {
-    chrome.tabs.query({ url: '*://oficinajudicialvirtual.pjud.cl/*' }, tabs => {
-      if (tabs.length > 0) {
-        chrome.tabs.update(tabs[0].id, { active: true });
-      } else {
-        chrome.tabs.create({ url: 'https://oficinajudicialvirtual.pjud.cl/indexN.php' });
-      }
-      });
+  chrome.storage.local.set({ procupro_playlist: playlist }, activarOJV);
+}
+
+// Lleva a la pestaña de la OJV (o abre una) para que tome lo que el panel dejó
+// en storage: la lista de reproducción o la búsqueda por nombre.
+// Ojo: al actualizar la extensión, Chrome NO recarga las pestañas abiertas; la
+// de la OJV queda con el content script viejo, desconectado, y nunca ve el
+// encargo (el panel se queda en "Esperando la pestaña de la OJV…"). Por eso se
+// le pregunta si está viva y, si no contesta, se recarga.
+function activarOJV() {
+  chrome.tabs.query({ url: '*://oficinajudicialvirtual.pjud.cl/*' }, tabs => {
+    if (!tabs.length) { chrome.tabs.create({ url: 'https://oficinajudicialvirtual.pjud.cl/indexN.php' }); return; }
+    const id = tabs[0].id;
+    chrome.tabs.update(id, { active: true });
+    chrome.tabs.sendMessage(id, { action: 'ping' }, r => {
+      if (chrome.runtime.lastError || !r || !r.ok) chrome.tabs.reload(id);
+    });
   });
 }
 
@@ -486,6 +522,12 @@ function ordenarCausas(lista) {
 
   const creada = c => (typeof c.createdAt === 'number' && isFinite(c.createdAt)) ? c.createdAt : null;
 
+  if (ordenPor === 'movimiento') {
+    // Las sin revisar (0) quedan al final.
+    lista.sort((a, b) => ultimoMovNum(b) - ultimoMovNum(a));
+    return lista;
+  }
+
   if (ordenPor === 'reciente' || ordenPor === 'antigua') {
     const desc = ordenPor === 'reciente';
     lista.sort((a, b) => {
@@ -506,6 +548,7 @@ function ordenarCausas(lista) {
 function renderList() {
   const q = $('searchInput').value.trim().toLowerCase();
 
+  const movDesde = filtroMovimiento ? desdeNum(+filtroMovimiento) : 0;
   filteredCausas = causas.filter(c => {
     // Etiquetas: visible si tiene ALGUNA de las seleccionadas (match ANY)
     if (filtroTags.length) {
@@ -517,6 +560,8 @@ function renderList() {
     if (filtroCompetencia && c.competencia !== filtroCompetencia)   return false;
     if (filtroCorte       && c.corte       !== filtroCorte)         return false;
     if (filtroAño         && String(c.año || '') !== filtroAño)     return false;
+    if (filtroNovedad     && !c.novedad)                            return false;
+    if (filtroMovimiento  && ultimoMovNum(c) < movDesde)              return false;
     if (q) {
       const haystack = [c.caratula, c.rit, c.tribunal, c.cliente, c.abogado, c.notas, (c.tags || []).join(' ')].join(' ').toLowerCase();
       if (!haystack.includes(q)) return false;
@@ -533,7 +578,7 @@ function renderList() {
   const list = $('causaList');
   if (filteredCausas.length === 0) {
     list.innerHTML = `<div class="empty-state"><div class="empty-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
-      <p>${(q || filtroTags.length || filtroAbogado || filtroPrioridad || filtroCompetencia || filtroCorte || filtroAño) ? 'Sin resultados para estos filtros.' : 'Aún no tienes causas guardadas.<br>Usa "+ Agregar" para comenzar.'}</p></div>`;
+      <p>${(q || filtroNovedad || filtroMovimiento || filtroTags.length || filtroAbogado || filtroPrioridad || filtroCompetencia || filtroCorte || filtroAño) ? 'Sin resultados para estos filtros.' : 'Aún no tienes causas guardadas.<br>Usa "+ Agregar" para comenzar.'}</p></div>`;
     return;
   }
 
@@ -622,13 +667,14 @@ function causaCardHTML(c) {
 
   // Chips de etiquetas (clicables → filtran) + badges de prioridad
   const chips = [];
+  if (c.novedad) chips.push(`<span class="tag tag-novedad" data-action="visto" data-id="${safeId}" title="Marcar como vista">● Novedad</span>`);
   (Array.isArray(c.tags) ? c.tags : []).forEach(t =>
     chips.push(`<span class="tag tag-etiqueta" data-action="filtrar-tag" data-tag="${escHtml(t)}"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#i-etiqueta"/></svg> ${escHtml(t)}</span>`));
   if (c.prioridad === 'Alta') chips.push(`<span class="tag tag-alta"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#i-estrella"/></svg> Alta</span>`);
   if (c.prioridad === 'Baja') chips.push(`<span class="tag tag-baja"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#i-circulo"/></svg> Baja</span>`);
 
   return `
-    <div class="causa-card ${prioClass}" data-id="${safeId}" draggable="true">
+    <div class="causa-card ${prioClass}${c.novedad ? ' con-novedad' : ''}" data-id="${safeId}" draggable="true">
       <div class="causa-header">
         <div style="min-width:0;flex:1">
           ${c.caratula ? `<div class="causa-caratula">${escHtml(c.caratula)}</div>` : ''}
@@ -640,11 +686,13 @@ function causaCardHTML(c) {
         <div class="causa-actions">
           <button class="btn-icon ojv" data-action="autocompletar" data-id="${safeId}" title="Autocompletar en OJV (solo rellenar)"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-lupa"/></svg></button>
           <button class="btn-icon ojv2" data-action="autocompletar-completo" data-id="${safeId}" title="Autocompletar + Buscar + Abrir causa"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-lupa-mas"/></svg></button>
+          ${c.competencia !== 'TDLC' ? `<button class="btn-icon" data-action="revisar" data-id="${safeId}" title="Revisar esta causa en la OJV">${ICONO_REVISAR}</button>` : ''}
           <button class="btn-icon" data-action="editar" data-id="${safeId}" title="Editar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-lapiz"/></svg></button>
           <button class="btn-icon danger" data-action="eliminar" data-id="${safeId}" title="Eliminar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-tacho"/></svg></button>
         </div>
       </div>
       ${estadoRevisionHTML(c)}
+      ${c.novedad && (c.novedadDetalle || []).length ? `<div class="causa-novedad-det">● ${escHtml(c.novedadDetalle.join(' · '))}</div>` : ''}
       ${c.notas ? `<div class="causa-notas">📝 ${escHtml(c.notas)}</div>` : ''}
       ${chips.length ? `<div class="causa-tags">${chips.join('')}</div>` : ''}
     </div>`;
@@ -667,8 +715,9 @@ function causaRowHTML(c) {
   const lapiz = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-lapiz"/></svg>';
   const tacho = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-tacho"/></svg>';
   return `
-    <div class="causa-card causa-row prioridad-${prioSafe}" data-id="${safeId}" draggable="true">
+    <div class="causa-card causa-row prioridad-${prioSafe}${c.novedad ? ' con-novedad' : ''}" data-id="${safeId}" draggable="true">
       <span class="row-prio" title="Prioridad ${escHtml(c.prioridad || 'Normal')}"></span>
+      ${c.novedad ? `<span class="row-nov" data-action="visto" data-id="${safeId}" title="Novedad${(c.novedadDetalle || []).length ? ': ' + escHtml(c.novedadDetalle.join(' · ')) : ''} — clic para marcarla como vista"></span>` : ''}
       <span class="row-txt">
         <span class="row-cara">${escHtml(c.caratula || '(sin carátula)')}</span>
         ${meta ? `<span class="row-meta">${escHtml(meta)}</span>` : ''}
@@ -679,6 +728,7 @@ function causaRowHTML(c) {
       <span class="row-acciones">
         ${btn('autocompletar-completo', 'Autocompletar + Buscar + Abrir causa', lupa2, 'ojv2')}
         ${btn('autocompletar', 'Solo rellenar en la OJV', lupa, 'ojv')}
+        ${c.competencia !== 'TDLC' ? btn('revisar', 'Revisar esta causa en la OJV', ICONO_REVISAR) : ''}
         ${btn('editar', 'Editar', lapiz)}
         ${btn('eliminar', 'Eliminar', tacho, 'danger')}
       </span>
@@ -699,6 +749,7 @@ $('filtroPrioridad').addEventListener('change', () => { filtroPrioridad = $('fil
 $('filtroCompetencia').addEventListener('change', () => { filtroCompetencia = $('filtroCompetencia').value; renderList(); });
 $('filtroCorte').addEventListener('change', () => { filtroCorte = $('filtroCorte').value; renderList(); });
 $('filtroAño').addEventListener('change', () => { filtroAño = $('filtroAño').value; renderList(); });
+$('filtroMovimiento').addEventListener('change', () => { filtroMovimiento = $('filtroMovimiento').value; renderList(); revPintar(); });
 $('agruparPor').addEventListener('change', () => { agruparPor = $('agruparPor').value; gruposColapsados.clear(); renderList(); });
 $('ordenPor').addEventListener('change', () => { ordenPor = $('ordenPor').value; renderList(); });
 
@@ -720,6 +771,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     $(`panel-${tab.dataset.tab}`).classList.add('active');
     if (tab.dataset.tab === 'lista') renderList();
     if (tab.dataset.tab === 'agregar') cargarTribunalesJS(actualizarTribunales);
+    if (tab.dataset.tab === 'buscar') { cargarTribunalesJS(busEstimar); busPintar(); }
   });
 });
 
@@ -739,6 +791,10 @@ $('causaList').addEventListener('click', e => {
   }
   const causa = causas.find(c => c.id === id);
   if (!causa) return;
+  if (action === 'visto') { e.stopPropagation(); marcarVista(causa); return; }
+  if (action === 'revisar') { e.stopPropagation(); revisar([causa]); return; }
+  // Abrir la causa en la OJV cuenta como haberla visto.
+  if (action === 'autocompletar' || action === 'autocompletar-completo') marcarVista(causa);
   if (action === 'autocompletar') handleAutocompletar(causa, false);
   if (action === 'autocompletar-completo') handleAutocompletar(causa, true);
   if (action === 'editar')        handleEditar(causa);
@@ -865,6 +921,9 @@ $('btnAbrirOJV').addEventListener('click', () => {
 
 function handleAutocompletar(causa, completo = false) {
   if (causa.competencia === 'TDLC') { handleAutocompletarTDLC(causa, completo); return; }
+  // Si hay un barrido o una revisión corriendo en la OJV, que se aparten:
+  // la lupa del usuario tiene prioridad (ver marcarManual en content.js).
+  chrome.storage.local.set({ procupro_ojv_manual: Date.now() });
   chrome.tabs.query({ url: '*://oficinajudicialvirtual.pjud.cl/*' }, tabs => {
     if (tabs.length > 0) {
       chrome.scripting.executeScript({ target: { tabId: tabs[0].id }, func: ojvAutocompletar, args: [causa, completo] }, () => {
@@ -911,8 +970,8 @@ function ojvAutocompletar(causa, completo = false) {
 
     // 1. Competencia
     const sComp = await waitSel(0, 2);
-    if (!sComp) { banner('No se encontro Competencia', false); return; }
-    if (!selectOpt(sComp, causa.competencia)) { banner('Opcion no encontrada: ' + causa.competencia, false); return; }
+    if (!sComp) { banner('No se encontró el campo Competencia', false); return; }
+    if (!selectOpt(sComp, causa.competencia)) { banner('Opción no encontrada: ' + causa.competencia, false); return; }
     await delay(1000);
 
     // 2. Corte
@@ -1021,6 +1080,7 @@ function ojvAutocompletar(causa, completo = false) {
     }
 
     // Hacer clic en Buscar + abrir resultado (solo si modo completo)
+    let abierta = false;
     if (completo) {
       const btnBuscar = Array.from(document.querySelectorAll('button, input[type="button"], input[type="submit"]'))
         .find(b => /buscar/i.test(b.textContent || b.value));
@@ -1031,19 +1091,25 @@ function ojvAutocompletar(causa, completo = false) {
         for (let i = 0; i < 30; i++) {
           await delay(300);
           const lupa = document.querySelector('a.toggle-modal');
-          if (lupa) { lupa.click(); break; }
+          if (lupa) { lupa.click(); abierta = true; break; }
         }
       }
     }
 
-    banner('Rol ' + causa.rit + ' / ' + anio, true);
+    const rol = [causa.libro, causa.rit, anio].filter(Boolean).join('-');
+    if (!completo)    banner(`Rol ${rol} listo para buscar`, true);
+    else if (abierta) banner(`Abriendo rol ${rol}`, true);
+    else              banner(`El rol ${rol} no apareció en la OJV`, false);
   }
 
   function banner(msg, ok) {
     const old = document.getElementById('procupro-banner'); if (old) old.remove();
     const b = document.createElement('div'); b.id = 'procupro-banner';
-    b.innerHTML = ok ? '\u26a1 <strong>ProcuPro</strong> \u2014 ' + msg : '\u26a0\ufe0f <strong>ProcuPro</strong> \u2014 ' + msg;
-    Object.assign(b.style, { position: 'fixed', top: '14px', right: '14px', background: ok ? '#c9a84c' : '#c0392b', color: ok ? '#0f1117' : '#fff', fontFamily: 'sans-serif', fontSize: '13px', fontWeight: '500', padding: '11px 18px', borderRadius: '9px', boxShadow: '0 4px 24px rgba(0,0,0,.25)', zIndex: '2147483647', transition: 'opacity .5s' });
+    // Mismo aviso que el de content.js (colores y texto de la marca actual).
+    const strong = document.createElement('strong');
+    strong.textContent = 'ProcuPro';
+    b.append(ok ? '⚡ ' : '⚠️ ', strong, ' — ' + msg);
+    Object.assign(b.style, { position: 'fixed', top: '14px', right: '14px', background: ok ? '#1a5fb4' : '#c0392b', color: '#fff', fontFamily: 'sans-serif', fontSize: '13px', fontWeight: '500', padding: '11px 18px', borderRadius: '9px', boxShadow: '0 4px 24px rgba(0,0,0,.25)', zIndex: '2147483647', transition: 'opacity .5s' });
     document.body.appendChild(b);
     setTimeout(() => { b.style.opacity = '0'; }, 4500); setTimeout(() => b.remove(), 5100);
   }
@@ -1097,9 +1163,11 @@ async function tdlcAutocompletar(causa, tipo, completo) {
   function banner(msg, ok) {
     const old = document.getElementById('procupro-banner'); if (old) old.remove();
     const b = document.createElement('div'); b.id = 'procupro-banner';
-    b.innerHTML = (ok ? '⚡' : '⚠️') + ' <strong>ProcuPro</strong> — ';
-    b.appendChild(document.createTextNode(msg));
-    Object.assign(b.style, { position: 'fixed', top: '14px', right: '14px', background: ok ? '#c9a84c' : '#c0392b', color: ok ? '#0f1117' : '#fff', fontFamily: 'sans-serif', fontSize: '13px', fontWeight: '500', padding: '11px 18px', borderRadius: '9px', boxShadow: '0 4px 24px rgba(0,0,0,.25)', zIndex: '2147483647', transition: 'opacity .5s' });
+    // Mismo aviso que el de content.js (colores y texto de la marca actual).
+    const strong = document.createElement('strong');
+    strong.textContent = 'ProcuPro';
+    b.append(ok ? '⚡ ' : '⚠️ ', strong, ' — ' + msg);
+    Object.assign(b.style, { position: 'fixed', top: '14px', right: '14px', background: ok ? '#1a5fb4' : '#c0392b', color: '#fff', fontFamily: 'sans-serif', fontSize: '13px', fontWeight: '500', padding: '11px 18px', borderRadius: '9px', boxShadow: '0 4px 24px rgba(0,0,0,.25)', zIndex: '2147483647', transition: 'opacity .5s' });
     document.body.appendChild(b);
     setTimeout(() => { b.style.opacity = '0'; }, 4500); setTimeout(() => b.remove(), 5100);
   }
@@ -1671,3 +1739,568 @@ $('btnVista').addEventListener('click', () => {
   pintarBotonVista();
   renderList();
 });
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// BUSCAR POR NOMBRE
+// ══════════════════════════════════════════════════════════════════════════════
+// El panel sólo arma la búsqueda y muestra lo que va llegando. La búsqueda
+// misma corre en la pestaña de la OJV (content.js): es la única que tiene la
+// sesión y el reCAPTCHA del sitio. Mientras corre, esa pestaña es la única que
+// escribe `procupro_buscador`; el panel pide detenerla por otra clave.
+const BUS_KEY   = 'procupro_buscador';
+const BUS_ORDEN = 'procupro_buscador_orden';
+const BUS_SEG_POR_CONSULTA = 21;   // ~20 s de la OJV + la pausa entre consultas
+const BUS_PARALELO = 3;
+
+const BUS_CORTES = [
+  ['10', 'C.A. de Arica'], ['11', 'C.A. de Iquique'], ['15', 'C.A. de Antofagasta'],
+  ['20', 'C.A. de Copiapó'], ['25', 'C.A. de La Serena'], ['30', 'C.A. de Valparaíso'],
+  ['35', 'C.A. de Rancagua'], ['40', 'C.A. de Talca'], ['45', 'C.A. de Chillán'],
+  ['46', 'C.A. de Concepción'], ['50', 'C.A. de Temuco'], ['55', 'C.A. de Valdivia'],
+  ['56', 'C.A. de Puerto Montt'], ['60', 'C.A. de Coyhaique'], ['61', 'C.A. de Punta Arenas'],
+  ['90', 'C.A. de Santiago'], ['91', 'C.A. de San Miguel'],
+];
+const BUS_NOMBRE_COMP = { 3: 'Civil', 4: 'Laboral', 5: 'Penal', 6: 'Cobranza' };
+const BUS_ORDEN_COMP = ['Civil', 'Laboral', 'Cobranza', 'Penal', 'Corte Apelaciones', 'Corte Suprema'];
+
+let busTipo = 'N';
+let busEstado = null;
+const busSel = new Set();          // claves (_k) de los resultados marcados
+let busFiltro = '';
+
+function debounce(fn, ms) {
+  let t = null;
+  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
+const busNorm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
+
+function busCompsElegidas() {
+  return [...document.querySelectorAll('#bus-comps .bus-chip.active')].map(b => parseInt(b.dataset.comp, 10));
+}
+function busCortesElegidas() {
+  return [...document.querySelectorAll('#bus-cortes .bus-chip.active')].map(b => b.dataset.cod);
+}
+
+// Cuántas consultas implica la búsqueda: una por tribunal (el catálogo local
+// de tribunales.js), una por corte en Apelaciones y una en la Suprema.
+function busContarConsultas(comps, cortes) {
+  let n = 0;
+  const nombres = BUS_CORTES.filter(([c]) => cortes.includes(c)).map(([, g]) => g);
+  for (const comp of comps) {
+    if (comp === 1) { n += 1; continue; }
+    if (comp === 2) { n += nombres.length; continue; }
+    const porCorte = (typeof TRIBUNALES !== 'undefined' && TRIBUNALES[BUS_NOMBRE_COMP[comp]]) || {};
+    for (const g of nombres) n += (porCorte[g] || []).filter(t => t !== 'Todos').length;
+  }
+  return n;
+}
+function busDuracion(consultas) {
+  const min = Math.ceil(consultas * BUS_SEG_POR_CONSULTA / BUS_PARALELO / 60);
+  if (min < 2) return 'un par de minutos';
+  if (min < 60) return `unos ${min} minutos`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return `cerca de ${h} h${m >= 10 ? ` ${m} min` : ''}`;
+}
+function busEstimar() {
+  const comps = busCompsElegidas(), cortes = busCortesElegidas();
+  const el = $('bus-estimado');
+  const necesitaCortes = comps.some(c => c !== 1);
+  if (!comps.length) { el.innerHTML = 'Elige al menos una competencia.'; return; }
+  if (necesitaCortes && !cortes.length) { el.innerHTML = 'Elige al menos una corte (o deja sólo Suprema).'; return; }
+  const n = busContarConsultas(comps, cortes);
+  el.innerHTML = `<strong>≈ ${n} consulta${n === 1 ? '' : 's'}</strong> · ${busDuracion(n)}. La pestaña de la OJV tiene que quedar abierta mientras tanto.`;
+}
+
+// ── Formulario ────────────────────────────────────────────────────────────────
+$('bus-cortes').innerHTML = BUS_CORTES
+  .map(([cod, gls]) => `<button class="bus-chip" data-cod="${cod}">${escHtml(gls.replace('C.A. de ', ''))}</button>`).join('');
+
+document.querySelectorAll('#bus-tipo .bus-seg-btn').forEach(b => b.addEventListener('click', () => {
+  busTipo = b.dataset.tipo;
+  document.querySelectorAll('#bus-tipo .bus-seg-btn').forEach(x => x.classList.toggle('active', x === b));
+  $('bus-natural').style.display  = busTipo === 'N' ? '' : 'none';
+  $('bus-juridica').style.display = busTipo === 'J' ? '' : 'none';
+}));
+['bus-comps', 'bus-cortes'].forEach(id => $(id).addEventListener('click', e => {
+  const b = e.target.closest('.bus-chip'); if (!b) return;
+  b.classList.toggle('active'); busEstimar();
+}));
+$('bus-cortes-todas').addEventListener('click', () => {
+  document.querySelectorAll('#bus-cortes .bus-chip').forEach(b => b.classList.add('active')); busEstimar();
+});
+$('bus-cortes-ninguna').addEventListener('click', () => {
+  document.querySelectorAll('#bus-cortes .bus-chip').forEach(b => b.classList.remove('active')); busEstimar();
+});
+
+
+$('btnBuscarNombre').addEventListener('click', async () => {
+  const err = $('bus-form-error'); err.textContent = '';
+  const v = id => $(id).value.trim().toUpperCase();
+  const persona = busTipo === 'N'
+    ? { tipo: 'N', nombre: v('bus-nombre'), paterno: v('bus-paterno'), materno: v('bus-materno'), era: $('bus-anio').value.trim() }
+    : { tipo: 'J', razonSocial: v('bus-razon'), era: $('bus-anio').value.trim() };
+
+  if (persona.tipo === 'N' && [persona.nombre, persona.paterno, persona.materno].filter(Boolean).length < 2) {
+    err.textContent = 'La OJV exige al menos dos de: nombres, apellido paterno, apellido materno.'; return;
+  }
+  if (persona.tipo === 'J' && !persona.razonSocial) { err.textContent = 'Escribe la razón social.'; return; }
+  if (persona.era && !/^\d{4}$/.test(persona.era)) { err.textContent = 'El año debe tener 4 dígitos.'; return; }
+  const competencias = busCompsElegidas(), cortes = busCortesElegidas();
+  if (!competencias.length) { err.textContent = 'Elige al menos una competencia.'; return; }
+  if (competencias.some(c => c !== 1) && !cortes.length) { err.textContent = 'Elige al menos una corte.'; return; }
+
+  const etiqueta = persona.tipo === 'N'
+    ? [persona.nombre, persona.paterno, persona.materno].filter(Boolean).join(' ')
+    : persona.razonSocial;
+  const estado = {
+    id: generateId(), estado: 'run', persona, competencias, cortes, etiqueta,
+    resultados: [], hechas: [], total: 0, consultadas: 0, errores: 0, iniciado: Date.now(),
+  };
+  busSel.clear(); busFiltro = ''; $('bus-filtro').value = '';
+  $('bus-etiqueta').value = etiqueta.replace(/\b\p{L}+/gu, w => w[0] + w.slice(1).toLowerCase());
+  await new Promise(r => chrome.storage.local.remove([BUS_ORDEN], r));
+  await new Promise(r => chrome.storage.local.set({ [BUS_KEY]: estado }, r));
+  busEstado = estado;
+  busPintar();
+  activarOJV();
+});
+
+// ── Avance y resultados ───────────────────────────────────────────────────────
+$('btnBusDetener').addEventListener('click', async () => {
+  if (!busEstado) return;
+  await new Promise(r => chrome.storage.local.set({ [BUS_ORDEN]: { id: busEstado.id, orden: 'stop' } }, r));
+  // Si ninguna pestaña de la OJV la está corriendo (se cerró), nadie va a
+  // atender la orden: se da por detenida desde acá.
+  const vivo = busEstado.owner && (Date.now() - (busEstado.latido || 0)) < 20000;
+  if (!vivo) {
+    busEstado = { ...busEstado, estado: 'stop', terminado: Date.now() };
+    chrome.storage.local.set({ [BUS_KEY]: busEstado });
+  }
+  $('btnBusDetener').textContent = 'Deteniendo…';
+  $('btnBusDetener').disabled = true;
+  busPintar();
+});
+$('btnBusNueva').addEventListener('click', async () => {
+  await new Promise(r => chrome.storage.local.remove([BUS_KEY, BUS_ORDEN], r));
+  busEstado = null; busSel.clear();
+  busPintar();
+});
+$('bus-filtro').addEventListener('input', debounce(() => { busFiltro = busNorm($('bus-filtro').value); busPintarResultados(); }, 120));
+$('bus-marcar').addEventListener('click', () => {
+  busVisibles().forEach(x => { if (x.causa && !x.tenida) busSel.add(x.f._k); });
+  busPintarResultados();
+});
+$('bus-desmarcar').addEventListener('click', () => { busSel.clear(); busPintarResultados(); });
+// Lupas de cada resultado: abren la causa en la OJV igual que en "Mis causas",
+// sin tener que agregarla antes. Van dentro del <label> de la fila, así que se
+// corta el clic para que no marque ni desmarque la casilla.
+$('bus-resultados').addEventListener('click', e => {
+  const btn = e.target.closest('[data-bus-ojv]'); if (!btn) return;
+  e.preventDefault(); e.stopPropagation();
+  const f = busEstado && busEstado.resultados.find(x => x._k === btn.dataset.k);
+  const c = f && busFilaACausa(f);
+  if (c) handleAutocompletar(c, btn.dataset.busOjv === 'completo');
+});
+$('bus-resultados').addEventListener('change', e => {
+  const cb = e.target.closest('input[data-k]'); if (!cb) return;
+  if (cb.checked) busSel.add(cb.dataset.k); else busSel.delete(cb.dataset.k);
+  busPintarSel();
+});
+
+// Rol de la OJV → campos de ProcuPro. "C-7123-2021" → libro C, rol 7123, año
+// 2021; "Protección-1234-2024" → libro Protección; "23101-2026" (Suprema) →
+// sin libro. Se lee desde el final porque hay libros con guion.
+function busFilaACausa(f) {
+  const partes = String(f.rol || '').split('-').map(x => x.trim());
+  if (partes.length < 2) return null;
+  const año = partes.pop(), rit = partes.pop();
+  if (!/^\d{4}$/.test(año) || !/^\d+$/.test(rit)) return null;
+  const esSuprema = f.competencia === 'Corte Suprema';
+  let libro = partes.join('-');
+  // En Apelaciones el rol trae el libro sin espacios ("Laboral-Cobranza") y la
+  // OJV lo muestra con ellos ("Laboral - Cobranza"); el autocompletado compara
+  // el texto exacto, así que se usa el nombre de la lista del formulario.
+  if (f.competencia === 'Corte Apelaciones') {
+    const llave = x => busNorm(x).replace(/[\s-]+/g, '');
+    const op = [...$('f-libro-select').options].find(o => o.value && llave(o.value) === llave(libro));
+    if (op) libro = op.value;
+  }
+  return {
+    competencia: f.competencia,
+    corte: esSuprema ? '' : (f.corte || ''),
+    tribunal: esSuprema || f.competencia === 'Corte Apelaciones' ? '' : (f.tribunal || ''),
+    libro, rit, 'año': año,
+    caratula: f.caratulado && f.caratulado !== '-/-' ? f.caratulado : '',
+    tipoBusqueda: '',
+    notas: f.ruc ? `RUC ${f.ruc}` : '',
+  };
+}
+function busYaEsta(c) {
+  return causas.some(x =>
+    busNorm(x.competencia) === busNorm(c.competencia) &&
+    String(x.rit) === c.rit && String(x['año']) === c['año'] &&
+    (!x.tribunal || !c.tribunal || busNorm(x.tribunal) === busNorm(c.tribunal)) &&
+    (!x.corte || !c.corte || busNorm(x.corte) === busNorm(c.corte)) &&
+    (!x.libro || !c.libro || busNorm(x.libro) === busNorm(c.libro)));
+}
+function busVisibles() {
+  const filas = (busEstado && busEstado.resultados) || [];
+  return filas
+    .map(f => { const causa = busFilaACausa(f); return { f, causa, tenida: !!causa && busYaEsta(causa) }; })
+    .filter(({ f }) => !busFiltro || busNorm([f.caratulado, f.tribunal, f.corte, f.rol, f.ruc].join(' ')).includes(busFiltro));
+}
+
+function busPintarSel() {
+  const n = busSel.size;
+  $('bus-sel-n').textContent = n ? `${n} marcada${n === 1 ? '' : 's'}` : '';
+  $('btnBusAgregar').textContent = n ? `Agregar ${n} a ProcuPro` : 'Marca las causas que quieras agregar';
+  $('btnBusAgregar').disabled = !n;
+}
+
+function busPintarResultados() {
+  const cont = $('bus-resultados');
+  const filas = (busEstado && busEstado.resultados) || [];
+  if (!filas.length) {
+    const corriendo = busEstado && busEstado.estado === 'run';
+    cont.innerHTML = `<div class="bus-actual" style="white-space:normal">${corriendo ? 'Las causas aparecerán aquí a medida que se encuentren.' : 'No se encontraron causas.'}</div>`;
+    busPintarSel(); return;
+  }
+  const grupos = {};
+  busVisibles().forEach(x => (grupos[x.f.competencia] ||= []).push(x));
+  const orden = Object.keys(grupos).sort((a, b) => BUS_ORDEN_COMP.indexOf(a) - BUS_ORDEN_COMP.indexOf(b));
+  cont.innerHTML = orden.map(comp => `
+    <div class="bus-grupo">${escHtml(comp)} · ${grupos[comp].length}</div>
+    ${grupos[comp].map(({ f, causa, tenida }) => {
+      const dis = !causa || tenida;
+      const nota = !causa ? ' · sin rol (reservada)' : '';
+      const lugar = [f.tribunal && f.tribunal !== 'Corte Suprema' ? f.tribunal : '', f.corte].filter(Boolean).join(' · ');
+      return `<label class="bus-fila${tenida ? ' tenida' : ''}${!causa ? ' sinrol' : ''}">
+        <input type="checkbox" data-k="${escHtml(f._k)}"${busSel.has(f._k) && !dis ? ' checked' : ''}${dis ? ' disabled' : ''}>
+        <div class="bus-fila-txt">
+          <div class="bus-fila-car">${escHtml(f.caratulado || '(sin carátula)')}</div>
+          <div class="bus-fila-meta">${escHtml(f.rol || '—')}${f.fechaIngreso ? ' · ' + escHtml(f.fechaIngreso) : ''}${nota}${lugar ? '<br>' + escHtml(lugar) : ''}</div>
+          ${tenida ? '<div class="bus-fila-tag">✓ Ya está en ProcuPro</div>' : ''}
+        </div>
+        ${causa ? `<div class="bus-fila-acc">
+          <button class="btn-icon ojv" data-bus-ojv="rellenar" data-k="${escHtml(f._k)}" title="Autocompletar en OJV (solo rellenar)"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-lupa"/></svg></button>
+          <button class="btn-icon ojv2" data-bus-ojv="completo" data-k="${escHtml(f._k)}" title="Autocompletar + Buscar + Abrir causa"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-lupa-mas"/></svg></button>
+        </div>` : ''}
+      </label>`;
+    }).join('')}`).join('') || '<div class="bus-actual">Ningún resultado coincide con el filtro.</div>';
+  busPintarSel();
+}
+
+function busPintar() {
+  const st = busEstado;
+  $('bus-form').style.display = st ? 'none' : '';
+  $('bus-run').style.display  = st ? '' : 'none';
+  const tab = document.querySelector('[data-tab="buscar"]');
+  if (!st) { tab.classList.remove('bus-activa'); busEstimar(); return; }
+
+  const corriendo = st.estado === 'run';
+  const hechas = (st.hechas || []).length, total = st.total || 0;
+  const n = (st.resultados || []).length;
+  $('bus-titulo').textContent = `«${st.etiqueta}»${st.persona && st.persona.era ? ` · año ${st.persona.era}` : ''}`;
+  $('bus-sub').textContent = corriendo
+    ? (total ? `${hechas} de ${total} consultas · ${n} causa${n === 1 ? '' : 's'} · faltan ${busDuracion(total - hechas)}` : (st.owner ? 'Preparando…' : 'Esperando la pestaña de la OJV…' + (Date.now() - (st.iniciado || 0) > 15000 ? ' Si no avanza, recarga esa pestaña.' : '')))
+    : st.estado === 'listo' ? `Terminada · ${n} causa${n === 1 ? '' : 's'} en ${total} consultas`
+    : st.estado === 'stop'  ? `Detenida · ${hechas} de ${total} consultas · ${n} causa${n === 1 ? '' : 's'}`
+    : 'No se pudo completar';
+  $('bus-barra').style.width = total ? `${Math.round(hechas / total * 100)}%` : '0';
+  $('bus-actual').textContent = corriendo ? (st.actual || '') : '';
+  const avisos = [];
+  if (st.estado === 'error' && st.mensaje) avisos.push(st.mensaje);
+  if (st.errores) avisos.push(`${st.errores} consulta${st.errores === 1 ? ' falló' : 's fallaron'}${st.ultimoError ? ` (última: ${st.ultimoError})` : ''}.`);
+  $('bus-run-error').textContent = avisos.join(' ');
+
+  $('btnBusDetener').style.display = corriendo ? '' : 'none';
+  if (!corriendo) { $('btnBusDetener').textContent = 'Detener'; $('btnBusDetener').disabled = false; }
+  $('btnBusNueva').style.display = corriendo ? 'none' : '';
+  $('bus-res-tools').style.display = n ? '' : 'none';
+  $('bus-agregar').style.display = n ? '' : 'none';
+  tab.classList.toggle('bus-activa', corriendo);
+  busPintarResultados();
+}
+
+$('btnBusAgregar').addEventListener('click', () => {
+  if (!busEstado || !busSel.size) return;
+  const etiqueta = $('bus-etiqueta').value.trim();
+  let agregadas = 0;
+  for (const f of busEstado.resultados) {
+    if (!busSel.has(f._k)) continue;
+    const c = busFilaACausa(f);
+    if (!c || busYaEsta(c)) continue;
+    const tags = etiqueta ? [etiqueta] : [];
+    causas.push({
+      id: generateId(), createdAt: Date.now(),
+      ...c, cliente: '', abogado: '', tags, carpeta: tags[0] || '',
+      estado: 'activa', prioridad: 'Normal',
+    });
+    agregadas++;
+  }
+  if (etiqueta && agregadas && !carpetas.includes(etiqueta)) carpetas.push(etiqueta);
+  busSel.clear();
+  busPintar();   // marca de inmediato las recién agregadas como "ya está"
+  persistAndSync(() => {
+    renderCarpetas(); renderList();
+    toast(agregadas ? `${agregadas} causa${agregadas === 1 ? '' : 's'} agregada${agregadas === 1 ? '' : 's'} ✓` : 'Esas causas ya estaban en ProcuPro');
+  });
+});
+
+// Mientras ninguna pestaña la toma no llegan cambios de storage: se repinta
+// cada tanto para que aparezca el aviso de recargar la OJV.
+setInterval(() => { if (busEstado && busEstado.estado === 'run' && !busEstado.owner) busPintar(); }, 5000);
+
+async function busIniciar() {
+  const r = await new Promise(res => chrome.storage.local.get([BUS_KEY], res));
+  busEstado = r[BUS_KEY] || null;
+  busPintar();
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[BUS_KEY]) return;
+  busEstado = changes[BUS_KEY].newValue || null;
+  busPintar();
+});
+
+
+// ══════════════════════════════════════════════════════════════════════════════
+// REVISAR CAUSAS EN LA OJV
+// ══════════════════════════════════════════════════════════════════════════════
+// Botón "Revisar" (las causas filtradas) y ⟳ en cada tarjeta. La revisión corre
+// en la pestaña de la OJV (content.js) sin abrir las causas en pantalla: por
+// cada una trae la última resolución de CADA cuaderno y los escritos por
+// resolver. El panel lo compara con lo que ya tenía la causa y marca como
+// «novedad» las que cambiaron, hasta que se abren o se marcan como vistas.
+//
+// La pestaña de la OJV es la única que escribe `procupro_revision`. Cada
+// resultado trae un `rid`; el panel lo aplica una vez y lo anota en la causa
+// (`revisionRid`), así da lo mismo cuántas veces se repinte o si el panel
+// estuvo cerrado durante la revisión: al abrirse aplica lo que falte.
+const REV_KEY   = 'procupro_revision';
+const REV_ORDEN = 'procupro_revision_orden';
+let revEstado = null;
+
+const fechaNum = f => { const x = String(f || '').match(/(\d{2})\/(\d{2})\/(\d{4})/); return x ? (+x[3]) * 10000 + (+x[2]) * 100 + (+x[1]) : 0; };
+const firmaRes = r => r ? [r.folio || '', r.fecha || '', (r.descripcion || '').slice(0, 60)].join('|') : '';
+const firmaEscrito = e => [e.cuaderno || '', e.fechaIngreso || '', e.tipo || '', e.solicitante || ''].join('|');
+
+/** ¿La resolución nueva es otra que la guardada? Primero por fecha; si empatan, por firma. */
+function esNovedad(antes, ahora) {
+  if (!ahora) return false;
+  if (!antes) return true;
+  const a = fechaNum(antes.fecha), b = fechaNum(ahora.fecha);
+  if (b !== a) return b > a;
+  return firmaRes(antes) !== firmaRes(ahora);
+}
+
+function acumularMovimientos(c, nuevos, cuando) {
+  const previos = Array.isArray(c.movimientos) ? c.movimientos : [];
+  const vistos = new Set(previos.map(firmaMovimiento));
+  const suma = previos.slice();
+  nuevos.forEach(m => {
+    const mov = { ...m, detectadoEn: cuando };
+    if (vistos.has(firmaMovimiento(mov))) return;
+    vistos.add(firmaMovimiento(mov));
+    suma.push(mov);
+  });
+  suma.sort((a, b) => fechaNum(b.fecha) - fechaNum(a.fecha) || (b.detectadoEn || 0) - (a.detectadoEn || 0));
+  return suma.slice(0, TOPE_MOVIMIENTOS);
+}
+
+// Aplica a la causa lo que trajo la revisión. Devuelve la causa nueva.
+function aplicarRevision(c, r) {
+  const base = { ...c, revisionRid: r.rid, revisadaEn: r.en, revisionEstado: r.estado };
+  if (r.estado !== 'ok' || !r.det) return base;
+  const det = r.det;
+
+  // ¿Hay con qué comparar? La primera revisión de una causa sólo sienta la
+  // base: marcarla como novedad sería marcar todas las causas la primera vez.
+  const previosCuad = Array.isArray(c.cuadernos) ? c.cuadernos : [];
+  const habiaBase = previosCuad.length > 0 || !!c.ultimaResolucion;
+  const detalle = [];
+  if (habiaBase) {
+    if (previosCuad.length) {
+      const antes = Object.fromEntries(previosCuad.map(x => [x.nombre, x.ultimaResolucion]));
+      for (const cu of det.cuadernos || []) {
+        if (cu.fallido) continue;
+        if (esNovedad(antes[cu.nombre] || null, cu.ultimaResolucion)) {
+          detalle.push(`${cu.nombre}: ${[cu.ultimaResolucion.fecha, cu.ultimaResolucion.descripcion || cu.ultimaResolucion.tipo].filter(Boolean).join(' ')}`.slice(0, 120));
+        }
+      }
+    } else if (esNovedad(c.ultimaResolucion, det.ultimaResolucion)) {
+      const u = det.ultimaResolucion;
+      detalle.push(`${u.cuaderno ? u.cuaderno + ': ' : ''}${[u.fecha, u.descripcion || u.tipo].filter(Boolean).join(' ')}`.slice(0, 120));
+    }
+    const escritosAntes = new Set((c.escritosPorResolver || []).map(firmaEscrito));
+    const escritosNuevos = (det.escritosPorResolver || []).filter(e => !escritosAntes.has(firmaEscrito(e)));
+    if (escritosNuevos.length) detalle.push(`${escritosNuevos.length} escrito${escritosNuevos.length > 1 ? 's' : ''} nuevo${escritosNuevos.length > 1 ? 's' : ''} por resolver`);
+  }
+
+  // Un cuaderno que esta vez no se pudo leer conserva lo anterior, para no
+  // inventar una novedad la próxima vez que sí se lea.
+  const antesPorNombre = Object.fromEntries(previosCuad.map(x => [x.nombre, x]));
+  const cuadernos = (det.cuadernos || []).map(cu => cu.fallido && antesPorNombre[cu.nombre]
+    ? antesPorNombre[cu.nombre]
+    : { nombre: cu.nombre, ultimaResolucion: cu.ultimaResolucion || null });
+
+  const nuevos = (det.resolucionesCuadernos || []).filter(Boolean);
+  const out = {
+    ...base,
+    caratula: c.caratula || det.caratulaModal || det.caratula || '',
+    estadoProc: det.estadoProc || c.estadoProc || '',
+    ultimaResolucion: det.ultimaResolucion || c.ultimaResolucion || null,
+    resolucionesCuadernos: nuevos.length ? nuevos : (c.resolucionesCuadernos || null),
+    cuadernos,
+    escritosPorResolver: det.escritosPorResolver || [],
+    movimientos: acumularMovimientos(c, nuevos, r.en),
+    resolucionUpdatedAt: r.en,
+  };
+  if (detalle.length) {
+    out.novedad = true;
+    out.novedadEn = r.en;
+    out.novedadRid = r.rid;
+    // Si ya tenía una novedad sin ver, se suma a lo anterior.
+    out.novedadDetalle = c.novedad ? [...new Set([...(c.novedadDetalle || []), ...detalle])].slice(0, 6) : detalle;
+  }
+  return out;
+}
+
+let _tGuardarRev = null;
+function aplicarResultadosRevision() {
+  if (!revEstado || !revEstado.resultados) return;
+  let cambios = 0;
+  for (const [id, r] of Object.entries(revEstado.resultados)) {
+    const i = causas.findIndex(c => c.id === id);
+    if (i < 0 || causas[i].revisionRid === r.rid) continue;
+    causas[i] = aplicarRevision(causas[i], r);
+    cambios++;
+  }
+  if (!cambios) return;
+  renderList();
+  // Guardar en tanda: durante una revisión llega un resultado cada pocos segundos.
+  clearTimeout(_tGuardarRev);
+  _tGuardarRev = setTimeout(() => persistAndSync(), 1500);
+}
+
+function marcarVista(c) {
+  if (!c.novedad) return;
+  const i = causas.findIndex(x => x.id === c.id);
+  if (i < 0) return;
+  causas[i] = { ...causas[i], novedad: false, novedadDetalle: [] };
+  renderList(); revPintar();
+  persistAndSync();
+}
+
+async function revisar(lista) {
+  if (revEstado && revEstado.estado === 'run') { toast('Ya hay una revisión en curso', 'error'); return; }
+  const causasRev = (lista || []).filter(c => c.competencia !== 'TDLC').map(causaParaPlaylist);
+  if (!causasRev.length) { toast('No hay causas de la OJV para revisar', 'error'); return; }
+  const estado = {
+    id: generateId(), estado: 'run', causas: causasRev, idx: 0, resultados: {},
+    iniciado: Date.now(), nombre: causasRev.length === 1 ? (causasRev[0].caratula || 'Rol ' + causasRev[0].rit) : '',
+  };
+  await new Promise(r => chrome.storage.local.remove([REV_ORDEN], r));
+  await new Promise(r => chrome.storage.local.set({ [REV_KEY]: estado }, r));
+  revEstado = estado;
+  revPintar();
+  activarOJV();
+}
+$('btnRevisar').addEventListener('click', () => revisar(filteredCausas));
+
+function revPintar() {
+  const bar = $('revBar');
+  const st = revEstado;
+  const conNovedad = causas.filter(c => c.novedad).length;
+  // Sin novedades no hay nada que filtrar (ni botón para quitar el filtro).
+  if (!conNovedad && filtroNovedad) { filtroNovedad = false; renderList(); }
+  if (!st && !conNovedad) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+
+  const verNov = conNovedad
+    ? `<button class="rev-btn${filtroNovedad ? ' on' : ''}" data-rev="filtrar">● ${conNovedad} con novedad</button>` : '';
+  // Movidas hoy: según la fecha de la resolución o escrito más reciente.
+  const hoy = desdeNum(1);
+  const movHoy = causas.filter(c => ultimoMovNum(c) >= hoy).length;
+  const verHoy = movHoy
+    ? `<button class="rev-btn${filtroMovimiento === '1' ? ' on' : ''}" data-rev="hoy">${movHoy} movida${movHoy === 1 ? '' : 's'} hoy</button>` : '';
+  if (!st) {
+    bar.innerHTML = `<div class="rev-fila"><span class="rev-txt">Causas con resoluciones o escritos nuevos sin ver.</span>${verNov}${verHoy}
+      <button class="rev-btn" data-rev="todas-vistas">Marcar todas vistas</button></div>`;
+    return;
+  }
+  const total = st.causas.length, hechas = st.idx || 0;
+  const res = Object.values(st.resultados || {});
+  const nNov = causas.filter(c => c.novedad && c.novedadRid && c.novedadRid.startsWith(st.id + ':')).length;
+  const nSin = res.filter(r => r.estado === 'sin-resultado').length;
+  const nErr = res.filter(r => r.estado === 'error').length;
+  const extras = [nSin ? `${nSin} sin resultado en la OJV` : '', nErr ? `${nErr} con error` : ''].filter(Boolean).join(' · ');
+  const novTxt = nNov ? ` · <span class="rev-novedad">${nNov} con novedad</span>` : '';
+
+  if (st.estado === 'run') {
+    const espera = !st.owner;
+    bar.innerHTML = `
+      <div class="rev-fila">
+        <span class="rev-txt"><strong>Revisando ${hechas} de ${total}</strong>${novTxt}
+          <div class="rev-actual">${espera ? 'Esperando la pestaña de la OJV…' + (Date.now() - st.iniciado > 15000 ? ' Si no avanza, recarga esa pestaña.' : '') : escHtml(st.actual || '')}</div></span>
+        <button class="rev-btn" data-rev="detener">Detener</button>
+      </div>
+      <div class="rev-barra"><div style="width:${total ? Math.round(hechas / total * 100) : 0}%"></div></div>`;
+    return;
+  }
+  const titulo = st.estado === 'listo' ? `Revisión terminada: ${total} causa${total === 1 ? '' : 's'}`
+    : st.estado === 'stop' ? `Revisión detenida: ${hechas} de ${total}`
+    : (st.mensaje || 'La revisión no se pudo completar');
+  bar.innerHTML = `
+    <div class="rev-fila">
+      <span class="rev-txt"><strong>${escHtml(titulo)}</strong>${novTxt}${extras ? `<div class="rev-actual">${escHtml(extras)}</div>` : ''}</span>
+      ${verNov}${verHoy}
+      <button class="rev-btn" data-rev="cerrar" title="Ocultar este resumen (las novedades quedan marcadas)">✕</button>
+    </div>`;
+}
+
+$('revBar').addEventListener('click', async e => {
+  const b = e.target.closest('[data-rev]'); if (!b) return;
+  const accion = b.dataset.rev;
+  if (accion === 'filtrar') { filtroNovedad = !filtroNovedad; renderList(); revPintar(); }
+  if (accion === 'hoy') {
+    filtroMovimiento = filtroMovimiento === '1' ? '' : '1';
+    $('filtroMovimiento').value = filtroMovimiento;
+    renderList(); revPintar();
+  }
+  if (accion === 'todas-vistas') {
+    causas = causas.map(c => c.novedad ? { ...c, novedad: false, novedadDetalle: [] } : c);
+    filtroNovedad = false;
+    renderList(); revPintar();
+    persistAndSync();
+  }
+  if (accion === 'cerrar') {
+    aplicarResultadosRevision();   // por si quedaba algo sin aplicar
+    clearTimeout(_tGuardarRev);
+    persistAndSync();
+    await new Promise(r => chrome.storage.local.remove([REV_KEY, REV_ORDEN], r));
+    revEstado = null; revPintar();
+  }
+  if (accion === 'detener' && revEstado) {
+    await new Promise(r => chrome.storage.local.set({ [REV_ORDEN]: { id: revEstado.id, orden: 'stop' } }, r));
+    // Sin pestaña viva que atienda la orden, se da por detenida desde acá.
+    const vivo = revEstado.owner && (Date.now() - (revEstado.latido || 0)) < 20000;
+    if (!vivo) { revEstado = { ...revEstado, estado: 'stop', terminado: Date.now() }; chrome.storage.local.set({ [REV_KEY]: revEstado }); }
+    b.textContent = 'Deteniendo…'; b.disabled = true;
+  }
+});
+
+async function revIniciar() {
+  const r = await new Promise(res => chrome.storage.local.get([REV_KEY], res));
+  revEstado = r[REV_KEY] || null;
+  aplicarResultadosRevision();
+  revPintar();
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes[REV_KEY]) return;
+  revEstado = changes[REV_KEY].newValue || null;
+  aplicarResultadosRevision();
+  revPintar();
+});
+setInterval(() => { if (revEstado && revEstado.estado === 'run' && !revEstado.owner) revPintar(); }, 5000);

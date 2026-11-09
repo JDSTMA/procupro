@@ -34,3 +34,6 @@ node_modules/
 /*.jpg
 /*.jpeg
 /*.png
+
+# Versión de prueba generada por herramientas/build-prueba.py
+/procupro7-prueba/

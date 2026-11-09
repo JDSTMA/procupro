@@ -8,6 +8,18 @@
   }
   if (!ctxOk()) return;
 
+  // Temporizador que se apaga solo cuando la extensión se actualiza o recarga.
+  // Chrome NO recarga las pestañas abiertas: este script queda huérfano, y un
+  // setInterval normal seguiría tocando chrome.storage cada pocos segundos y
+  // llenando chrome://extensions de "Extension context invalidated".
+  function cadaTanto(fn, ms) {
+    const id = setInterval(() => {
+      if (!ctxOk()) { clearInterval(id); return; }
+      try { const r = fn(); if (r && r.catch) r.catch(() => {}); } catch (_) {}
+    }, ms);
+    return id;
+  }
+
   const EN_OJV_CLASICO  = location.hostname === 'oficinajudicialvirtual.pjud.cl';
   const EN_TRAMITE_FACIL = location.hostname === 'ojv.pjud.cl';
 
@@ -43,6 +55,10 @@
   // ── Escuchar mensajes desde el popup ────────────────────────────────────────
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return;
+    // El panel pregunta si esta pestaña tiene un content script vivo (ver
+    // activarOJV en popup.js). Uno huérfano, de antes de actualizar la
+    // extensión, ya no recibe mensajes y el panel recarga la pestaña.
+    if (msg.action === 'ping') { sendResponse({ ok: true }); return; }
     if (msg.action === 'cargarTribunales') {
       cargarTribunales(msg.competencia, msg.corte)
         .then(opts => sendResponse({ ok: true, opciones: opts }))
@@ -1061,7 +1077,10 @@
       });
     } else {
       // ── Resto de competencias (Civil, Laboral, Penal, Cobranza, Familia) ────
-      const captchaToken = document.getElementById('g-recaptcha-response-rit')?.value || '';
+      // Si el formulario de la OJV está a la vista, trae su propio token; si no
+      // (la revisión corre por detrás, en cualquier página de la OJV), se pide.
+      const captchaToken = document.getElementById('g-recaptcha-response-rit')?.value
+        || await getCaptchaToken('validate_captcha_rit');
       body = new URLSearchParams({
         competencia:   map.cod,
         conCorte:      codigos?.codCorte    || causa.codCorte      || '0',
@@ -1921,11 +1940,665 @@
     // de una tanda, su latido se detiene y esta pestaña la adopta. Sin esto la
     // lista queda colgada para siempre —la barra pintada, el contador quieto—
     // y la única salida es detenerla y volver a lanzarla.
-    setInterval(async () => {
+    cadaTanto(async () => {
       if (plLoop) return;
       const st = await plLeer();
       if (st && st.estado === 'play' && st.causas.length && !plOwnerVivo(st)) plArrancar();
     }, 5000);
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // BUSCADOR POR NOMBRE
+  // ══════════════════════════════════════════════════════════════════════════
+  // La OJV sólo deja buscar por nombre de a un tribunal a la vez. El panel arma
+  // la búsqueda (persona, competencias, cortes) y la deja en storage; esta
+  // pestaña la toma y recorre tribunal por tribunal con los mismos endpoints
+  // que usa el formulario "Búsqueda por nombre" de la OJV, con el token de
+  // reCAPTCHA v3 que genera la propia página (inject.js).
+  //
+  // Igual que el reproductor: una sola pestaña dueña (owner + latido), y si se
+  // recarga a mitad de camino otra la adopta y sigue con lo que faltaba
+  // (`hechas` guarda las consultas ya completadas).
+  //
+  // Esta pestaña es la ÚNICA que escribe `procupro_buscador` mientras corre (los
+  // 3 trabajadores en paralelo comparten el estado en memoria). El panel nunca
+  // lo toca durante la búsqueda: para detenerla escribe en otra clave,
+  // `procupro_buscador_orden`, así no hay escrituras que se pisen.
+  const BUS_KEY   = 'procupro_buscador';
+  const BUS_ORDEN = 'procupro_buscador_orden';
+  const BUS_PARALELO = 3;
+  const BUS_PAUSA_MS = 1000;
+
+  const BUS_ENDPOINTS = {
+    1: 'suprema/consultaNombreSuprema.php',
+    2: 'apelaciones/consultaNombreApelaciones.php',
+    3: 'civil/consultaNombreCivil.php',
+    4: 'laboral/consultaNombreLaboral.php',
+    5: 'penal/consultaNombrePenal.php',
+    6: 'cobranza/consultaNombreCobranza.php',
+    // 7 = Familia: reservadas por ley, la OJV no las entrega por nombre.
+  };
+  const BUS_COMPETENCIAS = {
+    1: 'Corte Suprema', 2: 'Corte Apelaciones', 3: 'Civil', 4: 'Laboral', 5: 'Penal', 6: 'Cobranza',
+  };
+  // Orden de las columnas de cada respuesta (la primera, la lupa, se descarta).
+  const BUS_COLUMNAS = {
+    1: ['rol', 'tipoRecurso', 'caratulado', 'fechaIngreso', 'estado', 'corte'],
+    2: ['rol', 'corte', 'caratulado', 'fechaIngreso', 'estado', 'fechaUbicacion', 'ubicacion'],
+    3: ['rol', 'fechaIngreso', 'caratulado', 'tribunal'],
+    4: ['rit', 'tribunal', 'caratulado', 'fechaIngreso', 'estado'],
+    5: ['rit', 'tribunal', 'ruc', 'caratulado', 'fechaIngreso', 'estado'],
+    6: ['rit', 'ruc', 'tribunal', 'caratulado', 'fechaIngreso', 'estado'],
+  };
+
+  let busEstado = null;   // copia en memoria (sólo en la pestaña dueña)
+  let busCorriendo = false;
+  let busDetener = false;
+  let busCorte = null;     // AbortController de la búsqueda en curso: corta las consultas al detener
+
+  // ── Prioridad al usuario ─────────────────────────────────────────────────
+  // La OJV atiende mal varias consultas a la vez de una misma sesión: con el
+  // barrido (3 consultas de ~20 s siempre en vuelo) o la revisión corriendo,
+  // lo que hace el usuario a mano —la lupa, cargar cortes, buscar— queda en
+  // cola y el autocompletado se rinde. Por eso, cuando el usuario usa una
+  // lupa del panel o hace clic en la página, el barrido y la revisión se
+  // apartan: cortan lo que tenían en vuelo y esperan hasta 30 s sin actividad.
+  const MANUAL_PAUSA_MS = 30000;
+  let manualHasta = 0;
+  function marcarManual() {
+    const yaEnPausa = Date.now() < manualHasta;
+    manualHasta = Date.now() + MANUAL_PAUSA_MS;
+    if (yaEnPausa) return;
+    if (busCorte) { busCorte.abort(); busCorte = new AbortController(); }
+    if (busEstado && busEstado.estado === 'run') busPintar();
+    if (revEstado && revEstado.estado === 'run') revPintar();
+  }
+  const enPausaManual = () => Date.now() < manualHasta;
+  // Espera mientras el usuario esté usando la OJV (o hasta que se detenga).
+  async function esperarUsuario(detenido) {
+    while (!detenido() && enPausaManual()) await delay(500);
+  }
+  if (EN_OJV_CLASICO) {
+    // Clics y teclas de verdad (isTrusted) sobre la página, no sobre los
+    // avisos de ProcuPro: el autocompletado dispara eventos sintéticos y ésos
+    // no cuentan (ya pausó el panel al lanzar la lupa).
+    const propio = el => el && el.closest && el.closest('#procupro-widget-host, #procupro-buscador, #procupro-revision, #procupro-banner');
+    ['mousedown', 'keydown'].forEach(tipo => document.addEventListener(tipo, e => {
+      if (!e.isTrusted || propio(e.target)) return;
+      if ((busEstado && busEstado.estado === 'run' && busCorriendo) || (revEstado && revEstado.estado === 'run' && revCorriendo)) marcarManual();
+    }, true));
+  }
+
+  // Pausa que se interrumpe en cuanto se pide detener.
+  async function busDormir(ms) {
+    const fin = Date.now() + ms;
+    while (!busDetener && Date.now() < fin) await delay(Math.min(200, fin - Date.now()));
+  }
+  // Detener al tiro: se cortan las consultas en vuelo (la OJV tarda ~20 s cada
+  // una y hay 3 en paralelo) y la búsqueda queda detenida en el panel de
+  // inmediato, sin esperar a que terminen.
+  function busParar() {
+    busDetener = true;
+    if (busCorte) busCorte.abort();
+    if (busEstado && busEstado.estado === 'run') {
+      busEstado.estado = 'stop'; busEstado.actual = ''; busEstado.terminado = Date.now();
+      busGuardar(); busPintar();
+    }
+  }
+  let busUI = null;
+
+  async function busLeer() {
+    const r = await new Promise(res => chrome.storage.local.get([BUS_KEY], res));
+    return r[BUS_KEY] || null;
+  }
+  async function busGuardar() {
+    if (!busEstado || !ctxOk()) return;
+    // Si en storage ya hay OTRA búsqueda (se lanzó una nueva mientras ésta
+    // terminaba de detenerse), no se la pisa.
+    const actual = await busLeer();
+    if (actual && actual.id !== busEstado.id) return;
+    busEstado.latido = Date.now();
+    await new Promise(res => chrome.storage.local.set({ [BUS_KEY]: busEstado }, res));
+  }
+  function busOwnerVivo(st) {
+    if (!st || !st.owner) return false;
+    if (st.owner === PL_OWNER) return true;
+    return (Date.now() - (st.latido || 0)) < PL_LATIDO_MS;
+  }
+
+  // Abre (o reabre) la sesión pública de "Consulta causas". Es lo mismo que
+  // hace el botón de la home de la OJV.
+  async function busSesionInvitado() {
+    try {
+      await fetchT('/includes/sesion-invitado.php', {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'nombreAcceso=CC',
+      });
+    } catch (_) {}
+  }
+
+  // Una consulta por nombre en un tribunal. → { ok, filas, mensaje, sesionCaida }
+  async function busConsultar(paso, persona) {
+    const token = await getCaptchaToken('validate_captcha_nombre', 15000);
+    if (!token) return { ok: false, filas: [], mensaje: 'no se pudo generar el reCAPTCHA' };
+
+    const body = new URLSearchParams({
+      'g-recaptcha-response-nombre': token,
+      action: 'validate_captcha_nombre',
+      'radio-group': persona.tipo,
+      nomNombre: persona.nombre || '',
+      nomApePaterno: persona.paterno || '',
+      nomApeMaterno: persona.materno || '',
+      nomEra: persona.tipo === 'N' ? (persona.era || '') : '',
+      nomNombreJur: persona.razonSocial || '',
+      nomEraJur: persona.tipo === 'J' ? (persona.era || '') : '',
+      nomCompetencia: String(paso.comp),
+      nomTribunal: String(paso.tribunal),
+      corteNom: String(paso.corte),
+    });
+
+    let html;
+    try {
+      // El buscador de la OJV tarda ~20 s por consulta: es el servidor. La
+      // consulta se corta por tiempo (90 s) o porque se pidió detener.
+      const ctrl = new AbortController();
+      const plazo = setTimeout(() => ctrl.abort(), 90000);
+      if (busCorte) busCorte.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+      const r = await fetch(`/ADIR_871/${BUS_ENDPOINTS[paso.comp]}`, {
+        method: 'POST', credentials: 'include', signal: ctrl.signal,
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: body.toString(),
+      }).finally(() => clearTimeout(plazo));
+      html = await r.text();
+    } catch (e) {
+      if (busDetener) return { ok: false, filas: [], mensaje: 'detenida' };
+      if (enPausaManual()) return { ok: false, pausada: true, filas: [], mensaje: 'en pausa' };
+      return { ok: false, filas: [], mensaje: e.name === 'AbortError' ? 'la OJV no respondió a tiempo' : 'error de red' };
+    }
+
+    if (esSesionExpirada(html) || (/window\.open\(|index\.php'/.test(html) && html.length < 200)) {
+      return { ok: false, sesionCaida: true, filas: [], mensaje: 'la OJV cerró la sesión' };
+    }
+    if (/swal\(/.test(html)) {
+      const m = html.match(/swal\("",\s*"([^"]*)"/);
+      let msg = m ? m[1] : 'respuesta rechazada por la OJV';
+      try { msg = JSON.parse('"' + msg + '"'); } catch (_) {}
+      return { ok: false, filas: [], mensaje: msg };
+    }
+    if (/No se han encontrado resultados/i.test(html)) return { ok: true, filas: [] };
+
+    const cols = BUS_COLUMNAS[paso.comp];
+    const doc = new DOMParser().parseFromString(`<table><tbody>${html}</tbody></table>`, 'text/html');
+    const filas = Array.from(doc.querySelectorAll('tr')).map(tr => {
+      const tds = Array.from(tr.querySelectorAll('td'));
+      if (tds.length < 2) return null;
+      const celdas = tds.slice(1).map(td => td.textContent.replace(/\s+/g, ' ').trim());
+      const f = {};
+      cols.forEach((c, i) => { f[c] = celdas[i] !== undefined ? celdas[i] : ''; });
+      return f;
+    }).filter(Boolean);
+    return { ok: true, filas };
+  }
+
+  async function busConsultarConReintentos(paso, persona) {
+    let ultimo = null;
+    for (let i = 1; i <= 3; i++) {
+      await esperarUsuario(() => busDetener);
+      if (busDetener) return ultimo || { ok: false, filas: [], mensaje: 'detenida' };
+      const res = await busConsultar(paso, persona);
+      if (res.ok) return res;
+      if (res.pausada && !busDetener) { i--; continue; }   // cortada para dejar pasar al usuario: se repite
+      ultimo = res;
+      // Errores de entrada: reintentar no sirve.
+      if (/m[ií]nimo 2 campos|seleccione un Tribunal|no modifique/i.test(res.mensaje)) return res;
+      if (res.sesionCaida) await busSesionInvitado();
+      if (i < 3) await busDormir(3000 * i);
+    }
+    return ultimo;
+  }
+
+  // Lista de consultas a hacer: una por tribunal (o por corte en Apelaciones,
+  // una sola en Suprema).
+  async function busPlanificar(st) {
+    const cortesVivas = await getCortes();
+    const cortes = st.cortes && st.cortes.length
+      ? cortesVivas.filter(c => st.cortes.includes(String(c.COD_CORTE)))
+      : cortesVivas;
+    const plan = [];
+    for (const comp of st.competencias) {
+      if (comp === 1) { plan.push({ comp, corte: '0', tribunal: '0', glsCorte: '', glsTrib: 'Corte Suprema' }); continue; }
+      if (comp === 2) {
+        cortes.forEach(c => plan.push({ comp, corte: String(c.COD_CORTE), tribunal: '0', glsCorte: c.GLS_CORTE, glsTrib: '' }));
+        continue;
+      }
+      for (const c of cortes) {
+        for (const t of await getTribs(comp, c.COD_CORTE)) {
+          plan.push({ comp, corte: String(c.COD_CORTE), tribunal: String(t.COD_TRIBUNAL), glsCorte: c.GLS_CORTE, glsTrib: t.GLS_TRIBUNAL });
+        }
+      }
+    }
+    return plan;
+  }
+  const busClave = p => `${p.comp}|${p.corte}|${p.tribunal}`;
+
+  async function busCorrer() {
+    if (busCorriendo) return;
+    busCorriendo = true;
+    busDetener = false;
+    busCorte = new AbortController();
+    try {
+      busEstado.estado = 'run';
+      busEstado.actual = 'Preparando la búsqueda…';
+      await busGuardar(); busPintar();
+
+      // Sesión: una consulta de prueba en la Suprema con un nombre que no existe.
+      // Si la OJV la rechaza por sesión, se abre la de invitado y se reintenta.
+      const prueba = { comp: 1, corte: '0', tribunal: '0' };
+      const quien = { tipo: 'N', nombre: 'ZZZQ', paterno: 'ZZZQ', materno: '', era: '' };
+      let r = await busConsultar(prueba, quien);
+      if (!r.ok && r.sesionCaida) { await busSesionInvitado(); r = await busConsultar(prueba, quien); }
+      if (!r.ok) {
+        busEstado.estado = 'error';
+        busEstado.mensaje = r.sesionCaida
+          ? 'La OJV está rechazando la consulta pública (suele pasar en sus mantenciones, de madrugada). Intenta más tarde.'
+          : 'La OJV no respondió la consulta de prueba: ' + r.mensaje;
+        busEstado.terminado = Date.now();
+        await busGuardar(); busPintar();
+        return;
+      }
+
+      const plan = await busPlanificar(busEstado);
+      if (!plan.length) {
+        busEstado.estado = 'error';
+        busEstado.mensaje = 'La OJV no entregó la lista de cortes y tribunales. Recarga la pestaña de la OJV e intenta de nuevo.';
+        busEstado.terminado = Date.now();
+        await busGuardar(); busPintar();
+        return;
+      }
+      const hechas = new Set(busEstado.hechas || []);
+      const pendientes = plan.filter(p => !hechas.has(busClave(p)));
+      busEstado.total = plan.length;
+      busEstado.hechas = [...hechas];
+      const vistas = new Set((busEstado.resultados || []).map(f => f._k));
+      await busGuardar(); busPintar();
+
+      let sig = 0;
+      const trabajador = async () => {
+        for (;;) {
+          if (busDetener) return;
+          const p = pendientes[sig++];
+          if (!p) return;
+          const comp = BUS_COMPETENCIAS[p.comp];
+          const donde = p.comp === 1 ? 'Corte Suprema' : (p.glsTrib || p.glsCorte);
+          busEstado.actual = `${comp} · ${donde}`;
+          busPintar();
+
+          const res = await busConsultarConReintentos(p, busEstado.persona);
+          if (busDetener && !(res && res.ok)) return;
+
+          if (res && res.ok) {
+            for (const f of res.filas) {
+              const fila = {
+                competencia: comp,
+                corte: p.comp === 1 ? '' : (f.corte || p.glsCorte),
+                tribunal: p.comp === 1 ? 'Corte Suprema' : (f.tribunal || p.glsTrib),
+                rol: f.rol || f.rit || '', ruc: f.ruc || '',
+                caratulado: f.caratulado || '', fechaIngreso: f.fechaIngreso || '',
+                estado: f.estado || '', tipoRecurso: f.tipoRecurso || '', ubicacion: f.ubicacion || '',
+              };
+              fila._k = [fila.competencia, fila.rol, fila.ruc, fila.tribunal, fila.corte, fila.caratulado].join('|');
+              if (vistas.has(fila._k)) continue;
+              vistas.add(fila._k);
+              busEstado.resultados.push(fila);
+            }
+            busEstado.hechas.push(busClave(p));
+          } else {
+            // Las fallidas no se marcan como hechas: si se reanuda, se reintentan.
+            busEstado.errores = (busEstado.errores || 0) + 1;
+            busEstado.ultimoError = `${comp} · ${donde}: ${res ? res.mensaje : 'sin respuesta'}`;
+          }
+          busEstado.consultadas = (busEstado.consultadas || 0) + 1;
+          await busGuardar(); busPintar();
+          await busDormir(BUS_PAUSA_MS);
+        }
+      };
+      await Promise.all(Array.from({ length: BUS_PARALELO }, trabajador));
+
+      busEstado.estado = busDetener ? 'stop' : 'listo';
+      busEstado.actual = '';
+      busEstado.terminado = Date.now();
+      await busGuardar(); busPintar();
+      if (!busDetener) {
+        const n = busEstado.resultados.length;
+        banner(`Búsqueda terminada — ${n} causa${n === 1 ? '' : 's'}. Revísalas en el panel.`, true);
+      }
+    } catch (e) {
+      if (busEstado) {
+        busEstado.estado = 'error';
+        busEstado.mensaje = 'La búsqueda se interrumpió: ' + (e.message || e);
+        await busGuardar().catch(() => {});
+        busPintar();
+      }
+    } finally {
+      busCorriendo = false;
+    }
+  }
+
+  // ── Aviso en la página: que no cierren esta pestaña ────────────────────────
+  function busPintar() {
+    const st = busEstado;
+    const activa = st && st.estado === 'run' && st.owner === PL_OWNER;
+    if (!activa) { if (busUI) { busUI.remove(); busUI = null; } return; }
+    if (!busUI) {
+      busUI = document.createElement('div');
+      busUI.id = 'procupro-buscador';
+      Object.assign(busUI.style, {
+        position: 'fixed', left: '14px', bottom: '14px', zIndex: '2147483646',
+        background: '#1a5fb4', color: '#fff', borderRadius: '10px',
+        padding: '9px 13px', font: '12px/1.45 system-ui, sans-serif',
+        boxShadow: '0 4px 24px rgba(0,0,0,.25)', maxWidth: '340px',
+      });
+      document.body.appendChild(busUI);
+    }
+    const quien = st.etiqueta || '';
+    const total = st.total || 0;
+    const hechas = (st.hechas || []).length;
+    busUI.textContent = '';
+    const t = document.createElement('strong');
+    t.textContent = `ProcuPro · buscando «${quien}»`;
+    const l1 = document.createElement('div');
+    l1.textContent = total ? `${hechas} de ${total} consultas · ${st.resultados.length} causas` : 'Preparando…';
+    const l2 = document.createElement('div');
+    l2.style.opacity = '.75';
+    l2.textContent = enPausaManual()
+      ? 'En pausa mientras usas la OJV: sigue sola en unos segundos.'
+      : 'No cierres ni recargues esta pestaña.';
+    busUI.append(t, l1, l2);
+  }
+
+  async function busArrancar() {
+    const st = await busLeer();
+    if (!st || st.estado !== 'run') return;
+    if (st.owner && st.owner !== PL_OWNER && busOwnerVivo(st)) return;
+    // Si hay varias pestañas de la OJV abiertas, todas ven la búsqueda nueva a
+    // la vez. Cada una espera un poco al azar, escribe su marca y relee: sólo
+    // corre la que sigue figurando como dueña.
+    await delay(Math.random() * 400);
+    const otra = await busLeer();
+    if (!otra || otra.estado !== 'run' || (otra.owner && otra.owner !== PL_OWNER && busOwnerVivo(otra))) return;
+    await new Promise(res => chrome.storage.local.set({ [BUS_KEY]: { ...otra, owner: PL_OWNER, latido: Date.now() } }, res));
+    await delay(500);
+    const mia = await busLeer();
+    if (!mia || mia.owner !== PL_OWNER) return;
+    busEstado = { ...mia, resultados: mia.resultados || [], hechas: mia.hechas || [] };
+    busCorrer();
+  }
+
+  if (EN_OJV_CLASICO) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (changes.procupro_ojv_manual) marcarManual();
+      if (changes[BUS_ORDEN]) {
+        const o = changes[BUS_ORDEN].newValue;
+        if (o && o.orden === 'stop' && busEstado && o.id === busEstado.id) busParar();
+      }
+      if (changes[BUS_KEY]) {
+        const nueva = changes[BUS_KEY].newValue;
+        // Búsqueda nueva lanzada desde el panel (sin dueño): tomarla.
+        if (nueva && nueva.estado === 'run' && !nueva.owner && !busCorriendo) busArrancar();
+      }
+    });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', busArrancar);
+    else busArrancar();
+    // Adoptar una búsqueda cuya pestaña dueña se cerró o recargó.
+    cadaTanto(async () => {
+      if (busCorriendo) return;
+      const st = await busLeer();
+      if (st && st.estado === 'run' && !busOwnerVivo(st)) busArrancar();
+    }, 5000);
+    cadaTanto(() => { if (busCorriendo) busGuardar(); }, 5000);   // latido
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // REVISIÓN DE CAUSAS (sin abrirlas en pantalla)
+  // ══════════════════════════════════════════════════════════════════════════
+  // Lo mismo que hace el Revisor de causas (ojv-scraper), pero dentro de la
+  // pestaña de la OJV: por cada causa se busca el rol, se pide el detalle y se
+  // recorren TODOS los cuadernos, leyendo su última resolución y sus escritos
+  // por resolver. El panel compara contra lo que había y marca las novedades.
+  //
+  // Mismo esquema que el buscador por nombre: el panel deja la lista en
+  // `procupro_revision`; la toma una sola pestaña (owner + latido), que es la
+  // única que escribe esa clave mientras corre; el panel pide detenerla por
+  // `procupro_revision_orden`. Va de a UNA causa: con dos en paralelo la OJV
+  // rechazaba el detalle en ~12% de las causas (aprendido en el revisor).
+  const REV_KEY   = 'procupro_revision';
+  const REV_ORDEN = 'procupro_revision_orden';
+  const REV_PAUSA_MS = 800;
+  const REV_MAX_CUADERNOS = 15;
+
+  let revEstado = null;
+  let revCorriendo = false;
+  let revDetener = false;
+
+  async function revDormir(ms) {
+    const fin = Date.now() + ms;
+    while (!revDetener && Date.now() < fin) await delay(Math.min(200, fin - Date.now()));
+  }
+  // Detener al tiro: la revisión queda detenida en el panel de inmediato. La
+  // causa que se estaba leyendo termina por detrás y su resultado se descarta.
+  function revParar() {
+    revDetener = true;
+    if (revEstado && revEstado.estado === 'run') {
+      revEstado.estado = 'stop'; revEstado.actual = ''; revEstado.terminado = Date.now();
+      revGuardar(); revPintar();
+    }
+  }
+  let revUI = null;
+
+  async function revisarCausa(causa) {
+    const fila = await buscarCausaResuelta(causa);
+    if (fila && fila.sesionExpirada) return { sesionExpirada: true };
+    if (!fila || !fila.rol) return null;
+
+    const map = resolverCompetencia(causa.competencia);
+    const base = {
+      rol: fila.rol, caratula: fila.caratula || '', fechaIngreso: fila.fecha || '',
+      libro: fila._libro || causa.libro || '', estadoProc: fila.estadoRow || '',
+      ultimaResolucion: null, cuadernos: [], escritosPorResolver: [],
+    };
+    if (!fila.jwt || !map || !map.modal) return base;
+
+    // La OJV rechaza el detalle cada tanto y lo vuelve a servir unos segundos
+    // después: tres intentos con espera creciente.
+    const pedirModal = async (jwt) => {
+      for (let i = 1; i <= 3; i++) {
+        const h = await fetchModalHtml(map.modal, jwt, !!map.modalCaptcha);
+        if (h) return h;
+        if (i < 3) await delay(i * 1800);
+      }
+      return null;
+    };
+
+    const html = await pedirModal(fila.jwt);
+    if (!html) return { ...base, modalFallido: true };
+    const det = parsearModalCausa(html);
+
+    const lista = det.cuadernos || [];
+    const actual = lista.find(c => c.selected);
+    const cuadernos = [{
+      nombre: actual ? actual.nombre : (lista[0] ? lista[0].nombre : 'Principal'),
+      ultimaResolucion: det.ultimaResolucion || null,
+      escritos: parsearEscritos(html),
+    }];
+    for (const cu of lista.slice(0, REV_MAX_CUADERNOS)) {
+      if (revDetener) break;
+      if (cu.selected || (actual && cu.jwt === actual.jwt) || cuadernos.some(c => c.nombre === cu.nombre)) continue;
+      const h = await pedirModal(cu.jwt);
+      if (!h) { cuadernos.push({ nombre: cu.nombre, ultimaResolucion: null, escritos: [], fallido: true }); continue; }
+      const d = parsearModalCausa(h);
+      cuadernos.push({ nombre: cu.nombre, ultimaResolucion: d.ultimaResolucion || null, escritos: parsearEscritos(h) });
+    }
+
+    const conFecha = cuadernos.filter(c => c.ultimaResolucion)
+      .map(c => ({ ...c.ultimaResolucion, cuaderno: c.nombre }))
+      .sort((a, b) => fechaVal(b.fecha) - fechaVal(a.fecha));
+    const escritos = [];
+    cuadernos.forEach(c => c.escritos.forEach(e => escritos.push({ ...e, cuaderno: c.nombre })));
+    escritos.sort((a, b) => fechaVal(a.fechaIngreso) - fechaVal(b.fechaIngreso));
+
+    return {
+      ...base,
+      caratulaModal: det.caratula || '',
+      estadoProc: det.estadoProc || base.estadoProc,
+      ultimaResolucion: conFecha[0] || null,
+      resolucionesCuadernos: conFecha,
+      cuadernos: cuadernos.map(c => ({ nombre: c.nombre, ultimaResolucion: c.ultimaResolucion, fallido: !!c.fallido })),
+      escritosPorResolver: escritos,
+    };
+  }
+
+  async function revLeer() {
+    const r = await new Promise(res => chrome.storage.local.get([REV_KEY], res));
+    return r[REV_KEY] || null;
+  }
+  async function revGuardar() {
+    if (!revEstado || !ctxOk()) return;
+    const actual = await revLeer();
+    if (actual && actual.id !== revEstado.id) return;   // ya se lanzó otra revisión
+    revEstado.latido = Date.now();
+    await new Promise(res => chrome.storage.local.set({ [REV_KEY]: revEstado }, res));
+  }
+  function revOwnerVivo(st) {
+    if (!st || !st.owner) return false;
+    if (st.owner === PL_OWNER) return true;
+    return (Date.now() - (st.latido || 0)) < PL_LATIDO_MS;
+  }
+
+  async function revCorrer() {
+    if (revCorriendo) return;
+    revCorriendo = true;
+    revDetener = false;
+    try {
+      const st = revEstado;
+      st.resultados = st.resultados || {};
+      while (!revDetener && st.idx < st.causas.length) {
+        if (enPausaManual()) { revPintar(); await esperarUsuario(() => revDetener); if (revDetener) break; }
+        const causa = st.causas[st.idx];
+        st.actual = `${causa.caratula || ('Rol ' + causa.rit + '-' + causa['año'])}`;
+        revPintar();
+
+        let det = null, error = '';
+        for (let intento = 1; intento <= 2; intento++) {
+          error = '';
+          try { det = await revisarCausa(causa); }
+          catch (e) { error = String(e.message || e).split('\n')[0]; }
+          if (!error && !(det && det.sesionExpirada)) break;
+          if (intento === 2) break;
+          if (det && det.sesionExpirada) await busSesionInvitado();
+          else await delay(2000);
+        }
+        if (det && det.sesionExpirada) { det = null; error = 'la OJV cerró la sesión pública'; }
+        if (revDetener) break;
+
+        let estado;
+        if (error) estado = 'error';
+        else if (!det || !det.rol) estado = 'sin-resultado';
+        else if (det.modalFallido) { estado = 'error'; error = 'la OJV no entregó el detalle'; }
+        else estado = 'ok';
+        // `rid` identifica este resultado: el panel lo aplica una sola vez.
+        st.resultados[causa.id] = { rid: `${st.id}:${causa.id}`, estado, mensaje: error, det: estado === 'ok' ? det : null, en: Date.now() };
+        st.idx++;
+        await revGuardar(); revPintar();
+        await revDormir(REV_PAUSA_MS);
+      }
+      st.estado = revDetener ? 'stop' : 'listo';
+      st.actual = '';
+      st.terminado = Date.now();
+      await revGuardar(); revPintar();
+      if (!revDetener) banner(`Revisión terminada — ${st.causas.length} causa${st.causas.length === 1 ? '' : 's'}. Mira las novedades en el panel.`, true);
+    } catch (e) {
+      if (revEstado) {
+        revEstado.estado = 'error';
+        revEstado.mensaje = 'La revisión se interrumpió: ' + (e.message || e);
+        await revGuardar().catch(() => {});
+        revPintar();
+      }
+    } finally {
+      revCorriendo = false;
+    }
+  }
+
+  function revPintar() {
+    const st = revEstado;
+    const activa = st && st.estado === 'run' && st.owner === PL_OWNER;
+    if (!activa) { if (revUI) { revUI.remove(); revUI = null; } return; }
+    if (!revUI) {
+      revUI = document.createElement('div');
+      revUI.id = 'procupro-revision';
+      Object.assign(revUI.style, {
+        position: 'fixed', left: '14px', bottom: busUI ? '96px' : '14px', zIndex: '2147483646',
+        background: '#1a5fb4', color: '#fff', borderRadius: '10px',
+        padding: '9px 13px', font: '12px/1.45 system-ui, sans-serif',
+        boxShadow: '0 4px 24px rgba(0,0,0,.25)', maxWidth: '340px',
+      });
+      document.body.appendChild(revUI);
+    }
+    revUI.textContent = '';
+    const t = document.createElement('strong');
+    t.textContent = `ProcuPro · revisando ${st.idx} de ${st.causas.length}`;
+    const l1 = document.createElement('div');
+    l1.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    l1.textContent = st.actual || '';
+    const l2 = document.createElement('div');
+    l2.style.opacity = '.75';
+    l2.textContent = enPausaManual()
+      ? 'En pausa mientras usas la OJV: sigue sola en unos segundos.'
+      : 'No cierres ni recargues esta pestaña.';
+    revUI.append(t, l1, l2);
+  }
+
+  async function revArrancar() {
+    const st = await revLeer();
+    if (!st || st.estado !== 'run') return;
+    if (st.owner && st.owner !== PL_OWNER && revOwnerVivo(st)) return;
+    // Varias pestañas de la OJV: cada una espera un poco al azar, se anota y
+    // relee; sólo corre la que sigue figurando como dueña.
+    await delay(Math.random() * 400);
+    const otra = await revLeer();
+    if (!otra || otra.estado !== 'run' || (otra.owner && otra.owner !== PL_OWNER && revOwnerVivo(otra))) return;
+    await new Promise(res => chrome.storage.local.set({ [REV_KEY]: { ...otra, owner: PL_OWNER, latido: Date.now() } }, res));
+    await delay(500);
+    const mia = await revLeer();
+    if (!mia || mia.owner !== PL_OWNER) return;
+    revEstado = { ...mia, resultados: mia.resultados || {} };
+    revCorrer();
+  }
+
+  if (EN_OJV_CLASICO) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (changes[REV_ORDEN]) {
+        const o = changes[REV_ORDEN].newValue;
+        if (o && o.orden === 'stop' && revEstado && o.id === revEstado.id) revParar();
+      }
+      if (changes[REV_KEY]) {
+        const nueva = changes[REV_KEY].newValue;
+        if (nueva && nueva.estado === 'run' && !nueva.owner && !revCorriendo) revArrancar();
+      }
+    });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', revArrancar);
+    else revArrancar();
+    cadaTanto(async () => {
+      if (revCorriendo) return;
+      const st = await revLeer();
+      if (st && st.estado === 'run' && !revOwnerVivo(st)) revArrancar();
+    }, 5000);
+    cadaTanto(() => { if (revCorriendo) revGuardar(); }, 5000);   // latido
   }
 
 })();

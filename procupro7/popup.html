@@ -761,6 +761,89 @@ footer.watermark {
 }
 
 /* ══ SYNC TOGGLE (perfil) ════════════════════════════════════════════ */
+
+/* ══ BUSCADOR POR NOMBRE ═════════════════════════════════════════════ */
+#panel-buscar { overflow-y: auto; }
+#panel-buscar::-webkit-scrollbar { width: 3px; }
+#panel-buscar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+.bus-seg { display: flex; gap: 5px; margin-bottom: 12px; }
+.bus-seg-btn {
+  flex: 1; padding: 7px; border-radius: var(--r-sm); font-size: 12px; font-weight: 500;
+  border: 1px solid var(--prio-border); background: var(--prio-bg); color: var(--prio-text);
+}
+.bus-seg-btn.active { background: var(--accent-dim); border-color: var(--accent-mid); color: var(--accent); }
+.bus-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.bus-chip {
+  padding: 4px 9px; border-radius: 99px; font-size: 11px;
+  border: 1px solid var(--chip-border); background: var(--chip-bg); color: var(--chip-text);
+}
+.bus-chip.active { background: var(--chip-active-bg); border-color: var(--chip-active-border); color: var(--chip-active-text); font-weight: 500; }
+.bus-link {
+  background: none; border: none; padding: 0; font-size: 10px; font-weight: 500;
+  letter-spacing: 0; text-transform: none; color: var(--accent);
+}
+.bus-link:hover { text-decoration: underline; }
+.bus-estimado { font-size: 11px; color: var(--muted); margin: 14px 0 4px; line-height: 1.5; }
+.bus-estimado strong { color: var(--text); }
+.bus-error { font-size: 11px; color: var(--danger); line-height: 1.5; margin: 6px 0; }
+.bus-error:empty { display: none; }
+.bus-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.bus-head > div { flex: 1; min-width: 0; }
+.bus-titulo { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.bus-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.bus-mini { flex: 0 0 auto !important; padding: 5px 10px !important; font-size: 11px !important; }
+.bus-barra { height: 5px; border-radius: 99px; background: var(--limit-track); overflow: hidden; }
+.bus-barra > div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+.bus-actual { font-size: 10px; color: var(--hint); margin: 5px 0 10px; min-height: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bus-sel-row { display: flex; gap: 12px; align-items: center; margin: -2px 0 8px; }
+.bus-sel-n { margin-left: auto; font-size: 11px; color: var(--muted); }
+.bus-grupo { font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--seclabel-color); margin: 10px 0 5px; }
+.bus-fila {
+  display: flex; gap: 9px; align-items: flex-start; padding: 7px 8px; border-radius: var(--r-sm);
+  border: var(--card-border); background: var(--card-bg); margin-bottom: 5px; cursor: pointer;
+}
+.bus-fila:hover { border-color: var(--card-hover-border); }
+.bus-fila input { margin-top: 2px; accent-color: var(--accent); flex-shrink: 0; }
+.bus-fila.tenida, .bus-fila.sinrol { cursor: default; }
+/* se atenúa el texto, no la fila: las lupas siguen sirviendo en las que ya están */
+.bus-fila.tenida .bus-fila-txt, .bus-fila.tenida input,
+.bus-fila.sinrol .bus-fila-txt, .bus-fila.sinrol input { opacity: .55; }
+.bus-fila-txt { min-width: 0; flex: 1; }
+.bus-fila-car { font-size: 12px; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.bus-fila-meta { font-size: 10.5px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+.bus-fila-acc { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+.bus-fila-tag { font-size: 10px; color: var(--success); font-weight: 500; }
+.tab.bus-activa::after {
+  content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+  margin-left: 4px; animation: busPulso 1.4s ease-in-out infinite;
+}
+@keyframes busPulso { 50% { opacity: .25; } }
+#bus-agregar { position: sticky; bottom: -13px; background: var(--bg); padding: 10px 0 13px; border-top: 1px solid var(--border-light); margin-top: 6px; }
+
+/* ══ REVISIÓN DE CAUSAS ══════════════════════════════════════════════ */
+.btn-rev { background: var(--accent-dim); color: var(--accent); border: 1px solid var(--accent-mid); }
+.rev-bar {
+  background: var(--notice-bg); border: 1px solid var(--notice-border); border-radius: var(--r-sm);
+  padding: 8px 10px; margin-bottom: 8px; font-size: 11px; color: var(--text);
+  flex-direction: column; gap: 6px; flex-shrink: 0;
+}
+.rev-fila { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rev-txt { flex: 1; min-width: 0; line-height: 1.45; }
+.rev-txt strong { font-weight: 600; }
+.rev-actual { color: var(--muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rev-btn {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 3px 9px; font-size: 10.5px; font-weight: 500; color: var(--text); white-space: nowrap;
+}
+.rev-btn.on { background: var(--success); border-color: var(--success); color: #fff; }
+.rev-barra { height: 4px; border-radius: 99px; background: var(--limit-track); overflow: hidden; }
+.rev-barra > div { height: 100%; background: var(--accent); transition: width .4s; }
+.rev-novedad { color: var(--success); font-weight: 600; }
+.causa-card.con-novedad { box-shadow: inset 0 0 0 1.5px var(--success); }
+.tag-novedad { background: rgba(16,185,129,.12); color: var(--success); cursor: pointer; font-weight: 600; }
+.tag-novedad:hover { background: rgba(16,185,129,.22); }
+.causa-novedad-det { font-size: 10.5px; color: var(--success); margin-top: 6px; line-height: 1.45; }
+.row-nov { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex-shrink: 0; }
 </style>
 </head>
 <body>
@@ -819,17 +902,26 @@ footer.watermark {
         <svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         Agregar
       </button>
+      <button class="tab" data-tab="buscar">
+        <svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        Buscar
+      </button>
     </div>
   </div>
 
   <!-- ── PANEL LISTA ── -->
   <div class="panel active" id="panel-lista" style="padding-bottom:4px">
+    <div class="rev-bar" id="revBar" style="display:none"></div>
     <div class="listas-bar" id="listasBar">
       <button class="btn-play" id="btnReproducir" title="Abrir una por una las causas filtradas en la OJV">
         <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
         Reproducir <span id="playCount">0</span>
       </button>
       <select class="vel-sel" id="velReproduccion" title="Cuánto se queda en cada causa"></select>
+      <button class="btn-play btn-rev" id="btnRevisar" title="Revisar en la OJV, sin abrirlas, si las causas filtradas tienen resoluciones o escritos nuevos">
+        <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg>
+        Revisar <span id="revCount">0</span>
+      </button>
       <div class="listas-chips" id="listasChips" style="display:flex;gap:5px;align-items:center"></div>
     </div>
     <div class="vistas-bar" id="vistasBar"></div>
@@ -847,6 +939,7 @@ footer.watermark {
     <div class="filter-bar">
       <select id="filtroAbogado"><option value="">Todos los abogados</option></select>
       <select id="filtroPrioridad"><option value="">Prioridad</option><option>Alta</option><option>Normal</option><option>Baja</option></select>
+      <select id="filtroMovimiento" title="Según la fecha de la última resolución o escrito, en cualquier cuaderno (requiere haberlas revisado)"><option value="">Movimiento</option><option value="1">Movidas hoy</option><option value="3">Últimos 3 días</option><option value="7">Últimos 7 días</option><option value="30">Últimos 30 días</option></select>
     </div>
     <div class="filter-extra">
       <select id="filtroCompetencia"><option value="">Competencia</option><option>Civil</option><option>Laboral</option><option>Cobranza</option><option>Penal</option><option>Corte Suprema</option><option>Corte Apelaciones</option><option value="TDLC">TDLC (Libre Competencia)</option></select>
@@ -856,6 +949,7 @@ footer.watermark {
     <div class="filter-extra">
       <select id="ordenPor" style="flex:1" title="Ordenar la lista">
         <option value="prioridad">Orden: Prioridad</option>
+        <option value="movimiento">Orden: Último movimiento</option>
         <option value="reciente">Orden: Más recientes</option>
         <option value="antigua">Orden: Más antiguas</option>
         <option value="caratula">Orden: Carátula A-Z</option>
@@ -889,6 +983,86 @@ footer.watermark {
   </div>
 
   <!-- ── PANEL AGREGAR ── -->
+  <div class="panel" id="panel-buscar">
+
+    <!-- Formulario -->
+    <div id="bus-form">
+      <div class="notice">
+        <svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="flex-shrink:0;margin-top:1px"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <span>Busca en qué causas aparece una persona o empresa, tribunal por tribunal. Corre en una pestaña de la OJV que debe quedar abierta. Busca por nombre, no por RUT: puede traer homónimos. No incluye Familia ni causas reservadas.</span>
+      </div>
+
+      <div class="bus-seg" id="bus-tipo">
+        <button class="bus-seg-btn active" data-tipo="N">Persona</button>
+        <button class="bus-seg-btn" data-tipo="J">Empresa</button>
+      </div>
+
+      <div id="bus-natural">
+        <div class="form-group"><label>Nombres</label><input type="text" id="bus-nombre" placeholder="ej. Juan" autocomplete="off"></div>
+        <div class="form-row">
+          <div class="form-group"><label>Apellido paterno</label><input type="text" id="bus-paterno" placeholder="ej. Soto" autocomplete="off"></div>
+          <div class="form-group"><label>Apellido materno</label><input type="text" id="bus-materno" placeholder="ej. Rivas" autocomplete="off"></div>
+        </div>
+      </div>
+      <div id="bus-juridica" style="display:none">
+        <div class="form-group"><label>Razón social</label><input type="text" id="bus-razon" placeholder="ej. Comercial Ejemplo SpA" autocomplete="off"></div>
+      </div>
+      <div class="form-group"><label>Año de ingreso (opcional)</label><input type="number" id="bus-anio" placeholder="Todos" min="1990" max="2099"></div>
+
+      <div class="section-label">Competencias</div>
+      <div class="bus-chips" id="bus-comps">
+        <button class="bus-chip active" data-comp="3">Civil</button>
+        <button class="bus-chip active" data-comp="4">Laboral</button>
+        <button class="bus-chip active" data-comp="6">Cobranza</button>
+        <button class="bus-chip active" data-comp="5">Penal</button>
+        <button class="bus-chip active" data-comp="2">Apelaciones</button>
+        <button class="bus-chip active" data-comp="1">Suprema</button>
+      </div>
+
+      <div class="section-label">Cortes <button class="bus-link" id="bus-cortes-todas">Todas</button><button class="bus-link" id="bus-cortes-ninguna">Ninguna</button></div>
+      <div class="bus-chips" id="bus-cortes"></div>
+
+      <div class="bus-estimado" id="bus-estimado"></div>
+      <div class="bus-error" id="bus-form-error"></div>
+      <div class="form-actions">
+        <button class="btn-fill" id="btnBuscarNombre">Buscar en la OJV</button>
+      </div>
+    </div>
+
+    <!-- Avance y resultados -->
+    <div id="bus-run" style="display:none">
+      <div class="bus-head">
+        <div>
+          <div class="bus-titulo" id="bus-titulo"></div>
+          <div class="bus-sub" id="bus-sub"></div>
+        </div>
+        <button class="btn-fill secondary bus-mini" id="btnBusDetener">Detener</button>
+        <button class="btn-fill secondary bus-mini" id="btnBusNueva" style="display:none">Nueva búsqueda</button>
+      </div>
+      <div class="bus-barra"><div id="bus-barra"></div></div>
+      <div class="bus-actual" id="bus-actual"></div>
+      <div class="bus-error" id="bus-run-error"></div>
+
+      <div id="bus-res-tools" style="display:none">
+        <div class="search-row">
+          <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--hint)"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="bus-filtro" placeholder="Filtrar resultados (carátula, tribunal, rol)…">
+        </div>
+        <div class="bus-sel-row">
+          <button class="bus-link" id="bus-marcar">Marcar visibles</button>
+          <button class="bus-link" id="bus-desmarcar">Desmarcar todas</button>
+          <span class="bus-sel-n" id="bus-sel-n"></span>
+        </div>
+      </div>
+      <div id="bus-resultados"></div>
+
+      <div id="bus-agregar" style="display:none">
+        <div class="form-group"><label>Etiqueta para las causas agregadas</label><input type="text" id="bus-etiqueta" maxlength="40"></div>
+        <button class="btn-fill" id="btnBusAgregar" style="width:100%">Agregar seleccionadas</button>
+      </div>
+    </div>
+  </div>
+
   <div class="panel" id="panel-agregar">
 
     <div class="notice">
