@@ -2833,7 +2833,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 setInterval(() => { if (revEstado && revEstado.estado === 'run' && !revEstado.owner) revPintar(); }, 5000);
 
 // ══════════════════════════════════════════════════════════════════════════════
-// LECTURA Y RESUMEN DE LA ÚLTIMA RESOLUCIÓN (prototipo, sólo Civil)
+// LECTURA Y RESUMEN DE LA ÚLTIMA RESOLUCIÓN (prototipo: Civil, Apelaciones y Suprema)
 // ══════════════════════════════════════════════════════════════════════════════
 // Durante la revisión, la pestaña de la OJV baja el PDF de la resolución más
 // reciente (sólo si es nueva) y lo deja en `procupro_doc_<id>`. Aquí se extrae
@@ -2851,7 +2851,7 @@ const IA_OPC = {
   expectedOutputs: [{ type: 'text', languages: ['es'] }],
 };
 const IA_SISTEMA = [
-  'Eres asistente de un abogado chileno. Recibes el texto de una resolución de un tribunal civil.',
+  'Eres asistente de un abogado chileno. Recibes el texto de una resolución de un tribunal (juzgado civil, Corte de Apelaciones o Corte Suprema).',
   'Responde en español, en una o dos frases breves, qué resuelve u ordena el tribunal',
   '(por ejemplo: tiene presente, da traslado, cita a audiencia, recibe la causa a prueba, aprueba un avenimiento, archiva).',
   'Si está claro, di a qué escrito o a qué parte se refiere.',

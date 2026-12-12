@@ -658,7 +658,10 @@
       // Mapear columnas por nombre de encabezado (robusto a cambios de orden)
       const col = (re) => headers.findIndex(h => re.test(h));
       const idxFolio  = col(/folio/i);
-      const idxTipo   = col(/tr[aá]mite|tipo|clase|documento/i);
+      // "Trámite" exacto primero: en Suprema "Fecha Trámite" va antes y calzaba.
+      const idxTipo   = headers.findIndex(h => /^tr[aá]mite$/i.test(h)) >= 0
+        ? headers.findIndex(h => /^tr[aá]mite$/i.test(h))
+        : headers.findIndex(h => /tr[aá]mite|tipo|clase|documento/i.test(h) && !/fec|des/i.test(h));
       const idxDesc   = col(/desc|observ/i);   // "observ" cubre la Observación de Penal
       const idxFecha  = col(/fec/i);
 
@@ -714,16 +717,23 @@
         fecha:       fechaRes || '',
       };
 
-      // Documento de la resolución más reciente (sólo Civil, por ahora). En la
+      // Documento de la resolución más reciente (Civil, Apelaciones, Suprema). En la
       // columna "Doc." cada folio trae un <form> POST: `docuS.php` son las
       // resoluciones del tribunal y `docuN.php` los escritos de las partes. Se
       // busca la fila de folio más alto que tenga un docuS — puede no ser la
       // última fila si lo último que entró fue un escrito.
+      // Apelaciones (docCausaApelaciones.php) y Suprema (docCausaSuprema.php)
+      // traen un solo formulario por folio, sea resolución o escrito: ahí se
+      // descartan las filas cuyo trámite dice escrito o presentación.
       if (usarFolio) {
         let mejor = null, mejorFolio = -1;
         for (const r of dataRows) {
-          const f = r.querySelector('form[action*="docuS.php"]');
+          const f = r.querySelector('form[action*="docuS.php"], form[action*="docCausaApelaciones.php"], form[action*="docCausaSuprema.php"]');
           if (!f) continue;
+          if (!/docuS\.php/.test(f.getAttribute('action') || '')) {
+            const tram = idxTipo >= 0 ? (r.cells[idxTipo]?.textContent || '') : '';
+            if (/escrito|presentaci/i.test(tram)) continue;
+          }
           const v = valorDe(r);
           if (v <= mejorFolio) continue;
           const cs = Array.from(r.cells).map(c => c.textContent.trim());
@@ -733,6 +743,7 @@
             fecha: idxFecha >= 0 ? ((cs[idxFecha] || '').match(/\d{2}\/\d{2}\/\d{4}/) || [''])[0] : '',
             descripcion: limpiar(idxDesc >= 0 ? cs[idxDesc] : ''),
             action: f.getAttribute('action') || '',
+            method: (f.getAttribute('method') || 'post').toLowerCase(),
             params: Object.fromEntries(Array.from(f.querySelectorAll('input[name]')).map(i => [i.name, i.value])),
           };
         }
@@ -2500,7 +2511,7 @@
     // descarga si el panel lo permite para esta causa (_docPermitido) y si no
     // es la misma que ya se leyó la vez anterior (_docFirma).
     let docPendiente = '';
-    if (map.cod === '3' && causa._docPermitido && !revDetener) {
+    if (['1', '2', '3'].includes(map.cod) && causa._docPermitido && !revDetener) {
       const docs = cuadernos.filter(c => c.doc && c.doc.action)
         .map(c => ({ ...c.doc, cuaderno: c.nombre }))
         .sort((a, b) => fechaVal(b.fecha) - fechaVal(a.fecha) || (+b.folio || 0) - (+a.folio || 0));
@@ -2609,13 +2620,17 @@
     if ((await docsPendientes()) >= DOC_MAX_PENDIENTES) return false;
     try {
       const action = '/' + String(d.action).replace(/^\/+/, '');
-      if (!/^\/ADIR_871\/[a-z]+\/documentos\/docuS\.php$/i.test(action)) return false;
-      const resp = await fetchT(action, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        credentials: 'include',
-        body: new URLSearchParams(d.params || {}).toString(),
-      }, 30000);
+      if (!/^\/ADIR_871\/[a-z]+\/documentos\/(docuS|docCausaApelaciones|docCausaSuprema)\.php$/i.test(action)) return false;
+      const qs = new URLSearchParams(d.params || {}).toString();
+      // Civil acepta POST (así se probó); Apelaciones y Suprema son GET.
+      const resp = d.method === 'get'
+        ? await fetchT(action + '?' + qs, { credentials: 'include' }, 30000)
+        : await fetchT(action, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            credentials: 'include',
+            body: qs,
+          }, 30000);
       if (!resp.ok || !/pdf/i.test(resp.headers.get('content-type') || '')) return false;
       const buf = new Uint8Array(await resp.arrayBuffer());
       if (!buf.length || buf.length > DOC_MAX_BYTES) return false;
