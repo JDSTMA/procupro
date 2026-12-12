@@ -7,6 +7,7 @@ let editingId = null, deleteTargetId = null;
 // Filtros combinables (multi-dimensión)
 let filtroTags = [], filtroPrioridad = '', filtroAbogado = '';
 let filtroCompetencia = '', filtroCorte = '', filtroAño = '', filtroTribunal = '';
+let filtroRevError = false;          // sólo las que fallaron en la última revisión
 let filtroNovedad = false;            // sólo las causas con novedad sin ver
 let filtroMovimiento = '';           // '' | '1' (hoy) | '3' | '7' | '30': días hacia atrás
 
@@ -590,6 +591,7 @@ function renderList() {
     if (filtroAño         && String(c.año || '') !== filtroAño)     return false;
     if (filtroTribunal    && c.tribunal    !== filtroTribunal)      return false;
     if (filtroNovedad     && !c.novedad)                            return false;
+    if (filtroRevError    && c.revisionEstado !== 'error')           return false;
     if (filtroMovimiento  && ultimoMovNum(c) < movDesde)              return false;
     if (q) {
       const haystack = [c.caratula, c.rit, c.tribunal, c.cliente, c.abogado, c.notas, (c.tags || []).join(' ')].join(' ').toLowerCase();
@@ -609,7 +611,7 @@ function renderList() {
   const list = $('causaList');
   if (filteredCausas.length === 0) {
     list.innerHTML = `<div class="empty-state"><div class="empty-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
-      <p>${(q || filtroNovedad || filtroMovimiento || filtroTags.length || filtroAbogado || filtroPrioridad || filtroCompetencia || filtroCorte || filtroAño || filtroTribunal) ? 'Sin resultados para estos filtros.' : 'Aún no tienes causas guardadas.<br>Usa "+ Agregar" para comenzar.'}</p></div>`;
+      <p>${(q || filtroNovedad || filtroRevError || filtroMovimiento || filtroTags.length || filtroAbogado || filtroPrioridad || filtroCompetencia || filtroCorte || filtroAño || filtroTribunal) ? 'Sin resultados para estos filtros.' : 'Aún no tienes causas guardadas.<br>Usa "+ Agregar" para comenzar.'}</p></div>`;
     return;
   }
 
@@ -807,6 +809,7 @@ function causaCardHTML(c) {
           <button class="btn-icon danger" data-action="eliminar" data-id="${safeId}" title="Eliminar"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#i-tacho"/></svg></button>
         </div>
       </div>
+      ${c.revisionEstado === 'error' ? `<div class="causa-rev-error">⚠ La última revisión falló: ${escHtml(c.revisionError || 'la OJV no respondió')}</div>` : ''}
       ${estadoRevisionHTML(c)}
       ${c.novedad && (c.novedadDetalle || []).length ? `<div class="causa-novedad-det">● ${escHtml(c.novedadDetalle.join(' · '))}</div>` : ''}
       ${c.notas ? `<div class="causa-notas">📝 ${escHtml(c.notas)}</div>` : ''}
@@ -840,6 +843,7 @@ function causaRowHTML(c) {
         ${meta ? `<span class="row-meta">${escHtml(meta)}</span>` : ''}
       </span>
       ${(c.ultimaResolucion || {}).fecha ? `<span class="row-fecha" title="${escHtml([(c.ultimaResolucion.tipo || ''), (c.ultimaResolucion.descripcion || '')].filter(Boolean).join(' — '))}">${escHtml(c.ultimaResolucion.fecha)}</span>` : ''}
+      ${c.revisionEstado === 'error' ? `<span class="row-esc" title="La última revisión falló: ${escHtml(c.revisionError || 'la OJV no respondió')}">⚠</span>` : ''}
       ${escritosRecientesTitulo(c) ? `<span class="row-esc" title="${escHtml(escritosRecientesTitulo(c))}">⏳</span>` : ''}
       <span class="row-rol">${escHtml(prefijoRol(c))}${escHtml(c.rit)}-${escHtml(String(c.año || ''))}</span>
       <span class="row-acciones">
@@ -2607,7 +2611,8 @@ function acumularMovimientos(c, nuevos, cuando) {
 
 // Aplica a la causa lo que trajo la revisión. Devuelve la causa nueva.
 function aplicarRevision(c, r) {
-  const base = { ...c, revisionRid: r.rid, revisadaEn: r.en, revisionEstado: r.estado };
+  const base = { ...c, revisionRid: r.rid, revisadaEn: r.en, revisionEstado: r.estado,
+                  revisionError: r.estado === 'error' ? (r.mensaje || 'la OJV no respondió') : '' };
   if (r.estado !== 'ok' || !r.det) return base;
   const det = r.det;
 
@@ -2741,7 +2746,11 @@ function revPintar() {
   const nNov = causas.filter(c => c.novedad && c.novedadRid && c.novedadRid.startsWith(st.id + ':')).length;
   const nSin = res.filter(r => r.estado === 'sin-resultado').length;
   const nErr = res.filter(r => r.estado === 'error').length;
-  const extras = [nSin ? `${nSin} sin resultado en la OJV` : '', nErr ? `${nErr} con error` : ''].filter(Boolean).join(' · ');
+  const extras = nSin ? `${nSin} sin resultado en la OJV` : '';
+  if (!nErr && filtroRevError) { filtroRevError = false; renderList(); }
+  const verErr = nErr && st.estado !== 'run'
+    ? `<button class="rev-btn rev-btn-err${filtroRevError ? ' on' : ''}" data-rev="errores" title="Ver cuáles fallaron y por qué">⚠ ${nErr} con error</button>
+       <button class="rev-btn" data-rev="reintentar" title="Revisar de nuevo sólo las que fallaron">Reintentar</button>` : '';
   const novTxt = nNov ? ` · <span class="rev-novedad">${nNov} con novedad</span>` : '';
 
   if (st.estado === 'run') {
@@ -2761,7 +2770,7 @@ function revPintar() {
   bar.innerHTML = `
     <div class="rev-fila">
       <span class="rev-txt"><strong>${escHtml(titulo)}</strong>${novTxt}${extras ? `<div class="rev-actual">${escHtml(extras)}</div>` : ''}</span>
-      ${verNov}${verHoy}
+      ${verNov}${verHoy}${verErr}
       <button class="rev-btn" data-rev="cerrar" title="Ocultar este resumen (las novedades quedan marcadas)">✕</button>
     </div>`;
 }
@@ -2770,6 +2779,13 @@ $('revBar').addEventListener('click', async e => {
   const b = e.target.closest('[data-rev]'); if (!b) return;
   const accion = b.dataset.rev;
   if (accion === 'filtrar') { filtroNovedad = !filtroNovedad; renderList(); revPintar(); }
+  if (accion === 'errores') { filtroRevError = !filtroRevError; renderList(); revPintar(); }
+  if (accion === 'reintentar') {
+    const ids = new Set(Object.entries(revEstado.resultados || {}).filter(([, r]) => r.estado === 'error').map(([id]) => id));
+    aplicarResultadosRevision();
+    filtroRevError = false;
+    revisar(causas.filter(c => ids.has(c.id)));
+  }
   if (accion === 'hoy') {
     filtroMovimiento = filtroMovimiento === '1' ? '' : '1';
     $('filtroMovimiento').value = filtroMovimiento;
@@ -2786,7 +2802,7 @@ $('revBar').addEventListener('click', async e => {
     clearTimeout(_tGuardarRev);
     persistAndSync();
     await new Promise(r => chrome.storage.local.remove([REV_KEY, REV_ORDEN], r));
-    revEstado = null; revPintar();
+    revEstado = null; filtroRevError = false; renderList(); revPintar();
   }
   if (accion === 'detener' && revEstado) {
     await new Promise(r => chrome.storage.local.set({ [REV_ORDEN]: { id: revEstado.id, orden: 'stop' } }, r));
