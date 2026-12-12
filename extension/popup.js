@@ -2674,7 +2674,12 @@ function aplicarResultadosRevision() {
   let cambios = 0;
   for (const [id, r] of Object.entries(revEstado.resultados)) {
     const i = causas.findIndex(c => c.id === id);
-    if (i < 0 || causas[i].revisionRid === r.rid) continue;
+    if (i < 0) continue;
+    if (causas[i].revisionRid === r.rid) {
+      // Ya aplicada por una versión que no guardaba el motivo del error.
+      if (r.estado === 'error' && r.mensaje && !causas[i].revisionError) { causas[i] = { ...causas[i], revisionError: r.mensaje }; cambios++; }
+      continue;
+    }
     causas[i] = aplicarRevision(causas[i], r);
     cambios++;
   }
