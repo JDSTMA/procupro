@@ -903,7 +903,7 @@
           const txt = await r.text();
           let j = null; try { j = JSON.parse(txt); } catch (_) {}
           if (Array.isArray(j)) return j;
-          _ultimoFalloJSON = 'respuesta no válida' + (/<html|<!doctype/i.test(txt) ? ' (página HTML)' : '');
+          _ultimoFalloJSON = /<html|<!doctype/i.test(txt) ? 'la OJV rechazó la consulta' : 'respuesta no válida';
         } else _ultimoFalloJSON = 'HTTP ' + r.status;
       } catch (e) { _ultimoFalloJSON = (e && e.message) || 'sin conexión'; }
       if (i < 2) await delay(1500);
@@ -966,7 +966,7 @@
 
     if ((!causa.codCorte || codCorte === '0') && causa.corte) {
       const cortes = await getCortes();
-      if (!cortes) throw new Error('la OJV no entregó la lista de cortes (' + _ultimoFalloJSON + ')');
+      if (!cortes) throw new Error(_ultimoFalloJSON === 'la OJV rechazó la consulta' ? 'la OJV rechazó la consulta (bloqueo temporal)' : 'la OJV no entregó la lista de cortes (' + _ultimoFalloJSON + ')');
       const cn = norm(causa.corte);
       const m = cortes.find(c => norm(c.GLS_CORTE || '') === cn)
              || cortes.find(c => { const g = norm(c.GLS_CORTE || ''); return g.includes(cn) || cn.includes(g); });
@@ -976,7 +976,7 @@
     if ((!causa.tribunalValue || codTribunal === '0') && causa.tribunal &&
         causa.tribunal !== 'Todos' && codCorte !== '0') {
       const tribs = await getTribs(codComp, codCorte);
-      if (!tribs) throw new Error('la OJV no entregó la lista de tribunales (' + _ultimoFalloJSON + ')');
+      if (!tribs) throw new Error(_ultimoFalloJSON === 'la OJV rechazó la consulta' ? 'la OJV rechazó la consulta (bloqueo temporal)' : 'la OJV no entregó la lista de tribunales (' + _ultimoFalloJSON + ')');
       const tn = norm(causa.tribunal);
       const m = tribs.find(t => norm(t.GLS_TRIBUNAL || '') === tn)
              || tribs.find(t => { const g = norm(t.GLS_TRIBUNAL || ''); return g.includes(tn) || tn.includes(g); });
@@ -2718,6 +2718,7 @@
     try {
       const st = revEstado;
       st.resultados = st.resultados || {};
+      let bloqueos = 0;   // causas seguidas rechazadas por la OJV
       while (!revDetener && st.idx < st.causas.length) {
         if (enPausaManual()) { revPintar(); await esperarUsuario(() => revDetener); if (revDetener) break; }
         const causa = st.causas[st.idx];
@@ -2745,6 +2746,17 @@
         // `rid` identifica este resultado: el panel lo aplica una sola vez.
         st.resultados[causa.id] = { rid: `${st.id}:${causa.id}`, estado, mensaje: error, det: estado === 'ok' ? det : null, en: Date.now() };
         st.idx++;
+        // Si la OJV rechaza varias seguidas, insistir sólo empeora el bloqueo:
+        // se detiene y se avisa. No se intenta esquivar el rechazo.
+        bloqueos = /rechazó la consulta/.test(error) ? bloqueos + 1 : 0;
+        if (bloqueos >= 3) {
+          st.estado = 'error';
+          st.mensaje = 'La OJV está rechazando las consultas automáticas. Revisión detenida: inténtalo de nuevo en unas horas.';
+          st.actual = '';
+          await revGuardar(); revPintar();
+          banner(st.mensaje, false);
+          return;
+        }
         await revGuardar(); revPintar();
         await revDormir(REV_PAUSA_MS);
       }
