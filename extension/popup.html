@@ -1021,7 +1021,11 @@ footer.watermark {
         <svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         Agregar
       </button>
-      <button class="tab" data-tab="buscar">
+      <!-- Buscar por nombre: OCULTO desde 2026-12-12. Barrer ~500 tribunales por
+           un nombre es «tratamiento masivo de datos» para el PJUD y su firewall lo
+           corta; además arriesga bloquear la conexión y con ella la revisión de
+           causas, que sí funciona. El código sigue: quitar `hidden` para volver. -->
+      <button class="tab" data-tab="buscar" hidden>
         <svg class="ic" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         Buscar
       </button>
