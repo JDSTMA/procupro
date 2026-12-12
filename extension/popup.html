@@ -211,10 +211,14 @@ header {
 }
 .logo-box {
   width: 34px; height: 34px;
-  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  background: linear-gradient(135deg, #3D7DD4, #1A5FB4);
   border-radius: 10px; display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 4px 14px rgba(37,99,235,.3); flex-shrink: 0;
+  box-shadow: 0 4px 14px rgba(26,95,180,.3); flex-shrink: 0;
 }
+/* Tema oscuro: la versión oscura de la marca (fondo noche, corchetes blancos, P celeste). */
+[data-theme="dark"] .logo-box { background: #0A1220; box-shadow: 0 0 0 1px rgba(255,255,255,.08); }
+[data-theme="dark"] .logo-glifo path:first-child { stroke-opacity: 1; }
+[data-theme="dark"] .logo-glifo path:last-child { fill: #7DB1FF; }
 .brand-col { display: flex; flex-direction: column; gap: 1px; }
 .brand-name {
   font-family: 'JetBrains Mono', monospace; font-size: 14px;
@@ -986,14 +990,7 @@ footer.watermark {
   <!-- HEADER -->
   <header>
     <div class="logo-box">
-      <svg width="21" height="21" viewBox="0 0 56 56" fill="none">
-        <path d="M14 8h18l10 10v28a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".9"/>
-        <path d="M32 8v10h10" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".7"/>
-        <line x1="19" y1="26" x2="30" y2="26" stroke="white" stroke-width="2.2" stroke-linecap="round" opacity=".55"/>
-        <line x1="19" y1="32" x2="28" y2="32" stroke="white" stroke-width="2.2" stroke-linecap="round" opacity=".55"/>
-        <circle cx="34" cy="37" r="7" stroke="white" stroke-width="2.8" fill="none"/>
-        <line x1="39" y1="42" x2="44" y2="47" stroke="white" stroke-width="3" stroke-linecap="round"/>
-      </svg>
+      <svg width="26" height="26" viewBox="12 12 40 40" fill="none" class="logo-glifo"><path d="M21 15h-6v34h6M43 15h6v34h-6" stroke="#fff" stroke-opacity=".6" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M24.072142857142858 44.0V21.0H32.68071428571429Q35.473571428571425 21.0 37.31357142857142 21.95285714285714Q39.153571428571425 22.905714285714286 40.04071428571429 24.51571428571429Q40.92785714285714 26.125714285714288 40.92785714285714 28.19571428571429Q40.92785714285714 30.10142857142857 40.07357142857143 31.71142857142857Q39.21928571428572 33.32142857142857 37.379285714285714 34.32357142857143Q35.53928571428571 35.325714285714284 32.68071428571429 35.325714285714284H28.50785714285714V44.0ZM28.50785714285714 31.744285714285716H32.417857142857144Q34.55357142857143 31.744285714285716 35.49 30.775000000000002Q36.42642857142857 29.805714285714288 36.42642857142857 28.19571428571429Q36.42642857142857 26.487142857142857 35.49 25.550714285714285Q34.55357142857143 24.614285714285714 32.417857142857144 24.614285714285714H28.50785714285714Z" fill="#fff"/></svg>
     </div>
     <div class="brand-col">
       <span class="brand-name">ProcuPro</span>
