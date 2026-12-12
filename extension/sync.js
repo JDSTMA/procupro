@@ -33,24 +33,27 @@ async function idbGetAll(storeName) {
   });
 }
 
-async function idbPutAll(storeName, items) {
+// Reemplaza todo el contenido del almacén en UNA sola transacción: o queda la
+// lista nueva completa, o (si algo falla) queda intacta la anterior. Antes se
+// vaciaba en una transacción y se reescribía en otra, y si el panel se cerraba
+// o fallaba la escritura entre ambas, se perdían todas las causas.
+async function idbReemplazar(storeName, items) {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
-    const store = tx.objectStore(storeName);
-    items.forEach(item => store.put(item));
-    tx.oncomplete = resolve;
-    tx.onerror    = e => reject(e.target.error);
-  });
-}
-
-async function idbClear(storeName) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    tx.objectStore(storeName).clear();
-    tx.oncomplete = resolve;
-    tx.onerror    = e => reject(e.target.error);
+    tx.oncomplete = () => resolve();
+    tx.onerror    = e => reject(e.target.error || tx.error);
+    tx.onabort    = () => reject(tx.error || new Error('No se pudo guardar (transacción abortada)'));
+    try {
+      const store = tx.objectStore(storeName);
+      store.clear();
+      items.forEach(item => store.put(item));
+    } catch (e) {
+      // Un put que lanza (p. ej. un dato no clonable) no aborta solo: si no se
+      // aborta a mano, la transacción confirmaría el clear() y nada más.
+      try { tx.abort(); } catch (_) {}
+      reject(e);
+    }
   });
 }
 
@@ -70,13 +73,15 @@ async function loadCarpetas() {
 
 // ── Guardar ───────────────────────────────────────────────────────────────────
 async function saveCausas(causas, carpetas) {
-  // 1. Guardar en IndexedDB
-  await idbClear(STORE);
-  if (causas.length > 0) await idbPutAll(STORE, causas);
+  // 1. Guardar en IndexedDB (atómico)
+  await idbReemplazar(STORE, causas);
 
   // 2. Guardar carpetas en chrome.storage
-  await new Promise(resolve =>
-    chrome.storage.local.set({ procupro_carpetas: carpetas }, resolve)
+  await new Promise((resolve, reject) =>
+    chrome.storage.local.set({ procupro_carpetas: carpetas }, () => {
+      const err = chrome.runtime.lastError;
+      if (err) reject(new Error(err.message)); else resolve();
+    })
   );
 
   // 3. Cache que lee el widget flotante de la OJV

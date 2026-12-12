@@ -311,6 +311,97 @@ header {
 [data-theme="dark"] .filter-bar select { color: rgba(255,255,255,.4); }
 [data-theme="dark"] .filter-bar select option { background: #162036; color: #e2e8f0; }
 
+
+/* ══ FILTROS PLEGABLES ═══════════════════════════════════════════════ */
+.btn-filtros {
+  display: flex; align-items: center; gap: 5px; flex-shrink: 0;
+  background: none; border: none; border-left: 1px solid var(--search-border);
+  padding: 4px 0 4px 9px; margin: 4px 0; font-size: 11px; color: var(--muted); cursor: pointer;
+}
+.btn-filtros:hover, .btn-filtros.abierto { color: var(--accent); }
+.filtros-badge {
+  display: none; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px;
+  background: var(--accent); color: #fff; font-size: 9.5px; font-weight: 700;
+  align-items: center; justify-content: center;
+}
+.filtros-badge.on { display: inline-flex; }
+.filtros-panel { display: none; }
+.filtros-panel.abierto { display: block; }
+
+/* ══ SELECCIÓN MÚLTIPLE (como Gmail) ═════════════════════════════════ */
+.sel-check {
+  width: 15px; height: 15px; flex-shrink: 0; border-radius: 4px; cursor: pointer;
+  border: 1.5px solid var(--hint); background: var(--chip-bg); position: relative;
+  transition: border-color .12s, background .12s;
+}
+.sel-check:hover { border-color: var(--accent); }
+.causa-card.sel .sel-check, .sel-master.todo {
+  background: var(--accent); border-color: var(--accent);
+}
+.causa-card.sel .sel-check::after, .sel-master.todo::after {
+  content: ''; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px;
+  border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.sel-master.parcial { background: var(--accent); border-color: var(--accent); }
+.sel-master.parcial::after {
+  content: ''; position: absolute; left: 3px; right: 3px; top: 5.5px; height: 2px; background: #fff; border-radius: 1px;
+}
+/* En tarjetas la casilla aparece al pasar el mouse o si ya hay selección. */
+.causa-card:not(.causa-row) .sel-check { margin-top: 2px; opacity: 0; transition: opacity .12s; }
+.causa-card:not(.causa-row):hover .sel-check,
+.causa-list.seleccionando .causa-card .sel-check { opacity: 1; }
+.causa-card.sel { background: var(--accent-dim) !important; }
+.causa-card.causa-row.sel { border-color: var(--accent-mid); }
+
+.sel-bar {
+  display: flex; align-items: center; gap: 8px; position: relative;
+  padding: 5px 8px; margin-bottom: 8px; border-radius: var(--r-sm);
+  border: 1px solid var(--search-border); background: var(--search-bg);
+}
+.sel-bar.activa { border-color: var(--accent-mid); background: var(--accent-dim); }
+.sel-txt { flex: 1; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sel-bar.activa .sel-txt { color: var(--accent); font-weight: 600; }
+.sel-acciones { display: none; gap: 4px; flex-shrink: 0; }
+.sel-bar.activa .sel-acciones { display: flex; }
+.sel-btn {
+  display: flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 6px;
+  background: var(--chip-bg); border: 1px solid var(--chip-border);
+  font-size: 11px; color: var(--text); cursor: pointer;
+}
+.sel-btn:hover { border-color: var(--accent-mid); color: var(--accent); }
+.sel-btn.danger:hover { border-color: var(--danger); color: var(--danger); }
+.sel-menu {
+  display: none; position: absolute; right: 0; top: calc(100% + 4px); z-index: 50;
+  min-width: 200px; max-width: 260px; max-height: 300px; overflow-y: auto;
+  background: var(--chip-bg); border: 1px solid var(--chip-border); border-radius: var(--r-sm);
+  box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 4px;
+}
+[data-theme="dark"] .sel-menu { background: #162036; }
+.sel-menu.open { display: block; }
+.sel-menu-tit { font-size: 10px; color: var(--hint); padding: 5px 8px 3px; text-transform: uppercase; letter-spacing: .04em; }
+.sel-menu-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 5px;
+  font-size: 11.5px; color: var(--text); cursor: pointer;
+}
+.sel-menu-item:hover { background: var(--accent-dim); }
+.sel-menu-item .sel-check { pointer-events: none; }
+.sel-menu-item .sel-check.todo { background: var(--accent); border-color: var(--accent); }
+.sel-menu-item .sel-check.todo::after {
+  content: ''; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px;
+  border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.sel-menu-item .sel-check.parcial { background: var(--accent); border-color: var(--accent); }
+.sel-menu-item .sel-check.parcial::after {
+  content: ''; position: absolute; left: 3px; right: 3px; top: 5.5px; height: 2px; background: #fff; border-radius: 1px;
+}
+.sel-menu-sep { height: 1px; background: var(--chip-border); margin: 4px 0; }
+.sel-menu input {
+  width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 11.5px; border-radius: 5px;
+  border: 1px solid var(--search-border); background: var(--search-bg); color: var(--text); outline: none;
+}
+.sel-menu input:focus { border-color: var(--accent-mid); }
+.sel-menu-aplicar { margin: 4px 0 2px; width: 100%; padding: 6px; font-size: 11.5px; }
+
 /* ══ CAUSA LIST ══════════════════════════════════════════════════════ */
 .causa-list { display: flex; flex-direction: column; gap: 9px; overflow-y: auto; flex: 1; min-height: 0; margin-top: 0; }
 .causa-list::-webkit-scrollbar { width: 3px; }
@@ -399,7 +490,17 @@ header {
 }
 .causa-res-fecha { font-family: 'JetBrains Mono', monospace; color: var(--text); font-weight: 500; }
 .causa-res-cuad  { color: var(--hint); }
-.causa-escritos  { margin-top: 4px; font-size: 10px; color: var(--warn); font-weight: 500; }
+.causa-escritos  { margin-top: 4px; font-size: 10px; color: var(--muted); }
+.esc-titulo      { color: var(--warn); font-weight: 500; }
+.esc-lista       { list-style: none; margin: 2px 0 0; padding: 0 0 0 14px; }
+.esc-lista li    { line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.esc-tipo        { color: var(--text); }
+.esc-solic       { color: var(--hint); }
+.esc-hace        { color: var(--warn); margin-left: 4px; white-space: nowrap; }
+.esc-mas summary, .esc-antiguos summary { cursor: pointer; color: var(--hint); padding-left: 14px; margin-top: 2px; }
+.esc-antiguos summary { padding-left: 0; }
+.esc-antiguos .esc-hace { color: var(--hint); }
+.esc-mas summary:focus:not(:focus-visible), .esc-antiguos summary:focus:not(:focus-visible) { outline: none; }
 
 /* ══ RESOLUCIÓN LEÍDA (texto + resumen automático) ════════════════════ */
 .causa-resumen {
@@ -953,7 +1054,12 @@ footer.watermark {
     <div class="search-row">
       <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--hint)"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <input type="text" id="searchInput" placeholder="Buscar carátula, Rol…">
+      <button class="btn-filtros" id="btnFiltros" title="Mostrar u ocultar filtros, orden y agrupación">
+        <svg class="ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+        Filtros<span class="filtros-badge" id="filtrosBadge"></span>
+      </button>
     </div>
+    <div class="filtros-panel" id="filtrosPanel">
     <div class="filter-bar">
       <select id="filtroAbogado"><option value="">Todos los abogados</option></select>
       <select id="filtroPrioridad"><option value="">Prioridad</option><option>Alta</option><option>Normal</option><option>Baja</option></select>
@@ -985,6 +1091,24 @@ footer.watermark {
         <option value="año">Agrupar: Año</option>
         <option value="prioridad">Agrupar: Prioridad</option>
       </select>
+    </div>
+    </div>
+    <div class="sel-bar" id="selBar">
+      <span class="sel-check sel-master" id="selMaster" title="Seleccionar todas las que se ven"></span>
+      <span class="sel-txt" id="selTxt"></span>
+      <div class="sel-acciones" id="selAcciones">
+        <button class="sel-btn" id="selEtiquetar" title="Agregar o quitar etiquetas a las seleccionadas">
+          <svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-etiqueta"/></svg> Etiquetar
+        </button>
+        <button class="sel-btn" id="selMover" title="Mover a una etiqueta: sale de la etiqueta que estás viendo (o de todas, si ves Todas)">
+          <svg class="ic" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><polyline points="12 11 15 14 12 17"/><line x1="8" y1="14" x2="15" y2="14"/></svg> Mover a
+        </button>
+        <button class="sel-btn danger" id="selEliminar" title="Eliminar las seleccionadas">
+          <svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-tacho"/></svg>
+        </button>
+        <button class="sel-btn" id="selCerrar" title="Quitar la selección (Esc)">✕</button>
+      </div>
+      <div class="sel-menu" id="selMenu"></div>
     </div>
     <div class="causa-list" id="causaList"></div>
     <div class="export-bar">
@@ -1156,14 +1280,32 @@ footer.watermark {
 <div class="modal-overlay" id="deleteModal">
   <div class="modal">
     <div class="modal-header">
-      <h3>Eliminar causa</h3>
+      <h3 id="deleteModalTitle">Eliminar causa</h3>
       <button class="modal-close" id="btnCancelDeleteX"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     </div>
     <div class="modal-body">
-      <p>¿Seguro que deseas eliminar esta causa? Esta acción no se puede deshacer.</p>
+      <p id="deleteModalTxt">¿Seguro que deseas eliminar esta causa? Esta acción no se puede deshacer.</p>
       <div class="modal-actions">
         <button class="btn-fill secondary" id="btnCancelDelete">Cancelar</button>
         <button class="btn-fill" id="btnConfirmDelete" style="background:var(--danger)">Eliminar</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="importModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>Importar causas</h3>
+      <button class="modal-close" id="btnCancelImportX"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <p id="importResumen"></p>
+      <p style="font-size:11px;color:var(--muted);margin-top:6px">Al actualizar, se toman del archivo las resoluciones y escritos si son más recientes, y se completan los datos que tengas vacíos. Tus notas, etiquetas y prioridad no se pierden.</p>
+      <div class="modal-actions">
+        <button class="btn-fill secondary" id="btnCancelImport">Cancelar</button>
+        <button class="btn-fill secondary" id="btnImportSoloNuevas">Sólo agregar nuevas</button>
+        <button class="btn-fill" id="btnImportActualizar">Agregar y actualizar</button>
       </div>
     </div>
   </div>

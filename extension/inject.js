@@ -40,7 +40,9 @@
       } catch (_) { reply(''); }
     };
 
-    if (typeof grecaptcha !== 'undefined' && grecaptcha.execute) { ejecutar(); return; }
+    // Basta con `ready`: mientras la librería termina de bajar, `grecaptcha`
+    // sólo trae `ready`, que encola la llamada; `execute` aparece después.
+    if (typeof grecaptcha !== 'undefined' && typeof grecaptcha.ready === 'function') { ejecutar(); return; }
     // Hay páginas de la OJV que no cargan reCAPTCHA (la home, por ejemplo). Se
     // carga la misma librería con la clave pública del sitio, como lo haría el
     // formulario de consulta. Si tampoco así está disponible, token vacío.
@@ -53,7 +55,9 @@
       _cargando = new Promise(function (resolve) {
         const s = document.createElement('script');
         s.src = 'https://www.google.com/recaptcha/api.js?render=' + getSiteKey();
-        s.onload = function () { resolve(typeof grecaptcha !== 'undefined' && !!grecaptcha.execute); };
+        // Al cargar api.js sólo existe grecaptcha.ready (el resto llega en un
+        // segundo script). Exigir `execute` aquí daba token vacío siempre.
+        s.onload = function () { resolve(typeof grecaptcha !== 'undefined' && typeof grecaptcha.ready === 'function'); };
         s.onerror = function () { _cargando = null; resolve(false); };
         (document.head || document.documentElement).appendChild(s);
       });

@@ -23,7 +23,7 @@ Como no hay copia en la nube, **exporta tus causas a JSON de vez en cuando**
 > API que solo existe en Chrome.
 
 1. Descarga el ZIP desde [procupro.cl](https://www.procupro.cl), o clona este
-   repositorio y usa la carpeta `procupro7/` directamente.
+   repositorio y usa la carpeta `extension/` directamente.
 2. Si bajaste el ZIP, **descomprímelo**: Chrome no acepta el archivo
    comprimido, necesita la carpeta.
 3. Déjala donde se vaya a quedar. Chrome la lee desde esa ruta cada vez que

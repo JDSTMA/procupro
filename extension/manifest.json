@@ -5,6 +5,7 @@
   "description": "Organiza tus causas judiciales y autocompleta la búsqueda en la OJV. Gratis, sin cuenta y de código abierto.",
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "activeTab",
     "scripting",
     "sidePanel"

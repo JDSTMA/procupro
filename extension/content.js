@@ -874,32 +874,43 @@
   let _cortesCache = null;
   const _tribsCache = {};
 
+  // Los catálogos de la OJV se guardan SÓLO si la respuesta fue buena. Antes un
+  // corte de red dejaba la caché vacía hasta recargar la pestaña: la revisión
+  // seguía buscando sin corte ni tribunal (y podía anotarle a una causa la
+  // resolución de otra con el mismo rol) y el buscador se saltaba cortes.
+  // Si fallan dos veces devuelven null; quien los usa decide cómo cortar.
+  async function pedirJSON(url, body) {
+    for (let i = 1; i <= 2; i++) {
+      try {
+        const r = await fetchT(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+          credentials: 'include', body,
+        });
+        if (r.ok) {
+          const j = await r.json();
+          if (Array.isArray(j)) return j;
+        }
+      } catch (_) {}
+      if (i < 2) await delay(1500);
+    }
+    return null;
+  }
+
   async function getCortes() {
     if (_cortesCache) return _cortesCache;
-    try {
-      const r = await fetchT('/combosJSON/leeCorte.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
-        credentials: 'include', body: 'tipoBusqueda=1',
-      });
-      _cortesCache = await r.json();
-    } catch(e) { _cortesCache = []; }
-    return _cortesCache;
+    const j = await pedirJSON('/combosJSON/leeCorte.php', 'tipoBusqueda=1');
+    if (j && j.length) _cortesCache = j;
+    return j && j.length ? j : null;
   }
 
   async function getTribs(codComp, codCorte) {
     const key = `${codComp}|${codCorte}`;
     if (_tribsCache[key]) return _tribsCache[key];
-    try {
-      const r = await fetchT('/combosJSON/leeTrib.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
-        credentials: 'include', body: `codCompetencia=${codComp}&codCorte=${codCorte}&tipoBusqueda=1`,
-      });
-      const j = await r.json();
-      _tribsCache[key] = Array.isArray(j) ? j : [];
-    } catch(e) { _tribsCache[key] = []; }
-    return _tribsCache[key];
+    const j = await pedirJSON('/combosJSON/leeTrib.php',
+      `codCompetencia=${encodeURIComponent(codComp)}&codCorte=${encodeURIComponent(codCorte)}&tipoBusqueda=1`);
+    if (j) _tribsCache[key] = j;   // una lista vacía bien respondida sí vale
+    return j;
   }
 
   async function resolverCodigos(causa, codComp) {
@@ -908,6 +919,7 @@
 
     if ((!causa.codCorte || codCorte === '0') && causa.corte) {
       const cortes = await getCortes();
+      if (!cortes) throw new Error('la OJV no entregó la lista de cortes');
       const cn = norm(causa.corte);
       const m = cortes.find(c => norm(c.GLS_CORTE || '') === cn)
              || cortes.find(c => { const g = norm(c.GLS_CORTE || ''); return g.includes(cn) || cn.includes(g); });
@@ -917,6 +929,7 @@
     if ((!causa.tribunalValue || codTribunal === '0') && causa.tribunal &&
         causa.tribunal !== 'Todos' && codCorte !== '0') {
       const tribs = await getTribs(codComp, codCorte);
+      if (!tribs) throw new Error('la OJV no entregó la lista de tribunales');
       const tn = norm(causa.tribunal);
       const m = tribs.find(t => norm(t.GLS_TRIBUNAL || '') === tn)
              || tribs.find(t => { const g = norm(t.GLS_TRIBUNAL || ''); return g.includes(tn) || tn.includes(g); });
@@ -932,20 +945,24 @@
   async function getLibrosApelaciones(codCorte, anio) {
     const key = `${codCorte}|${anio}`;
     if (_librosApeCache[key]) return _librosApeCache[key];
-    let libros = [];
-    try {
-      const r = await fetchT('/ADIR_871/json/cmbTipos.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
-        credentials: 'include',
-        body: `codCompetencia=2&codCorte=${encodeURIComponent(codCorte)}&codAnho=${encodeURIComponent(anio)}`,
-      });
-      const html = await r.text();
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      libros = Array.from(doc.querySelectorAll('option')).map(o => ({ value: o.value, text: o.textContent.trim() }));
-    } catch(e) {}
-    _librosApeCache[key] = libros;
-    return libros;
+    for (let i = 1; i <= 2; i++) {
+      try {
+        const r = await fetchT('/ADIR_871/json/cmbTipos.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+          credentials: 'include',
+          body: `codCompetencia=2&codCorte=${encodeURIComponent(codCorte)}&codAnho=${encodeURIComponent(anio)}`,
+        });
+        if (r.ok) {
+          const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+          const libros = Array.from(doc.querySelectorAll('option')).map(o => ({ value: o.value, text: o.textContent.trim() }));
+          // Sólo se guarda una lista de verdad (no una respuesta vacía o de error).
+          if (libros.length) { _librosApeCache[key] = libros; return libros; }
+        }
+      } catch (_) {}
+      if (i < 2) await delay(1500);
+    }
+    return null;
   }
 
   async function resolverLibroApelaciones(causa, codCorte) {
@@ -953,6 +970,7 @@
     // Si ya es numérico, usarlo tal cual
     if (/^\d+$/.test(String(causa.libro).trim())) return String(causa.libro).trim();
     const libros = await getLibrosApelaciones(codCorte, String(causa.año));
+    if (!libros) throw new Error('la OJV no entregó la lista de libros');
     const ln = norm(causa.libro);
     const m = libros.find(l => norm(l.text) === ln)
            || libros.find(l => { const g = norm(l.text); return g.includes(ln) || ln.includes(g); });
@@ -1318,7 +1336,8 @@
       if (dupe) { restore(); setStatus('Esta causa ya está en ProcuPro.', 'err'); return; }
 
       let detalle = null;
-      try { detalle = await buscarConDetalle(causa); } catch(e) {}
+      try { detalle = await buscarConDetalle(causa); }
+      catch (e) { restore(); setStatus('No se pudo consultar: ' + (e.message || e) + '. Intenta de nuevo.', 'err'); return; }
       restore();
       if (detalle?.sesionExpirada) { setStatus('Tu sesión de la OJV expiró. Inicia sesión e intenta de nuevo.', 'err'); return; }
       if (!detalle || !detalle.rol) { setStatus('No se encontró la causa. Revisa corte / tribunal / libro.', 'err'); return; }
@@ -2191,6 +2210,7 @@
   // una sola en Suprema).
   async function busPlanificar(st) {
     const cortesVivas = await getCortes();
+    if (!cortesVivas) return [];   // busCorrer avisa que la OJV no entregó la lista
     const cortes = st.cortes && st.cortes.length
       ? cortesVivas.filter(c => st.cortes.includes(String(c.COD_CORTE)))
       : cortesVivas;
@@ -2202,7 +2222,11 @@
         continue;
       }
       for (const c of cortes) {
-        for (const t of await getTribs(comp, c.COD_CORTE)) {
+        const tribs = await getTribs(comp, c.COD_CORTE);
+        // Saltarse la corte en silencio daba una búsqueda "terminada" a la que
+        // le faltaban tribunales enteros: mejor cortar y avisar.
+        if (!tribs) throw new Error(`la OJV no entregó los tribunales de ${c.GLS_CORTE} (${BUS_COMPETENCIAS[comp]}). Intenta de nuevo`);
+        for (const t of tribs) {
           plan.push({ comp, corte: String(c.COD_CORTE), tribunal: String(t.COD_TRIBUNAL), glsCorte: c.GLS_CORTE, glsTrib: t.GLS_TRIBUNAL });
         }
       }
@@ -2514,6 +2538,19 @@
   const DOC_PREFIJO = 'procupro_doc_';
   const DOC_MAX_BYTES = 1.5 * 1024 * 1024;
   const DOC_MAX_POR_REVISION = 40;
+  // PDFs bajados que el panel todavía no procesó (con el panel cerrado nadie
+  // los borra). Sin tope se acumulan revisión tras revisión en storage.
+  const DOC_MAX_PENDIENTES = 15;
+
+  async function docsPendientes() {
+    try {
+      if (typeof chrome.storage.local.getKeys === 'function') {
+        const ks = await chrome.storage.local.getKeys();
+        return ks.filter(k => k.startsWith(DOC_PREFIJO)).length;
+      }
+    } catch (_) {}
+    return 0;   // sin getKeys (Chrome < 130, app de escritorio) no se puede contar barato
+  }
 
   async function revBajarDoc(causaId, d, firma) {
     if (!ctxOk()) return false;
@@ -2521,6 +2558,7 @@
       revEstado.docs = revEstado.docs || 0;
       if (revEstado.docs >= DOC_MAX_POR_REVISION) return false;
     }
+    if ((await docsPendientes()) >= DOC_MAX_PENDIENTES) return false;
     try {
       const action = '/' + String(d.action).replace(/^\/+/, '');
       if (!/^\/ADIR_871\/[a-z]+\/documentos\/docuS\.php$/i.test(action)) return false;
@@ -2535,12 +2573,15 @@
       if (!buf.length || buf.length > DOC_MAX_BYTES) return false;
       let bin = '';
       for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-      await new Promise(res => chrome.storage.local.set({
+      // Si la escritura falla (cuota llena), no se da por bajada: así la
+      // próxima revisión vuelve a intentarlo en vez de saltársela.
+      const guardado = await new Promise(res => chrome.storage.local.set({
         [DOC_PREFIJO + causaId]: {
           firma, folio: d.folio, fecha: d.fecha, descripcion: d.descripcion || '',
           cuaderno: d.cuaderno || '', b64: btoa(bin), en: Date.now(),
         },
-      }, res));
+      }, () => res(!chrome.runtime.lastError)));
+      if (!guardado) return false;
       if (revEstado) revEstado.docs++;
       return true;
     } catch (e) {

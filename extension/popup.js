@@ -33,6 +33,8 @@ let ordenManual = [];                // ids de causa en el orden fijado a mano
 let vistaCompacta = false;           // false = tarjetas, true = lista tipo carpeta
 let gruposColapsados = new Set();     // nombres de grupos colapsados
 let vistas = [];                     // vistas guardadas [{name, filtros, agruparPor, ordenPor}]
+let seleccion = new Set();            // ids de causas marcadas con la casilla
+let selUltimoId = null;               // ancla para Mayús+clic (rango)
 let formTags = [];                   // etiquetas de la causa que se edita en el formulario
 
 // carpetas[] es la LISTA MAESTRA de etiquetas. Migra causas antiguas:
@@ -51,11 +53,15 @@ function migrarTags(lista) {
 }
 
 const $ = id => document.getElementById(id);
+let _tToast = null;
 const toast = (msg, type = 'ok') => {
   const t = $('toast');
   t.textContent = msg;
   t.className = type === 'error' ? 'show error' : 'show';
-  setTimeout(() => { t.className = ''; }, 2500);
+  // Un aviso nuevo reinicia el plazo: si no, el temporizador del anterior lo
+  // escondería antes de tiempo (p. ej. el error de guardado tras "guardado ✓").
+  clearTimeout(_tToast);
+  _tToast = setTimeout(() => { t.className = ''; }, type === 'error' ? 5000 : 2500);
 };
 function generateId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 function escHtml(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
@@ -337,13 +343,23 @@ function causaParaPlaylist(c) {
   };
 }
 
+// Con causas marcadas, Reproducir y Revisar trabajan sólo con ellas (en el
+// orden de la lista); sin marcas, con todo lo que deja ver el filtro.
+function causasParaAccion() {
+  const lista = filteredCausas || [];
+  return seleccion.size ? lista.filter(c => seleccion.has(c.id)) : lista;
+}
 function actualizarPlayCount() {
-  const n = (typeof filteredCausas !== 'undefined' && filteredCausas) ? filteredCausas.length : 0;
+  const base = causasParaAccion();
+  const n = base.length;
   const el = $('playCount'); if (el) el.textContent = String(n);
   const btn = $('btnReproducir'); if (btn) btn.disabled = n === 0;
-  const nr = (filteredCausas || []).filter(c => c.competencia !== 'TDLC').length;
+  const nr = base.filter(c => c.competencia !== 'TDLC').length;
   const rc = $('revCount'); if (rc) rc.textContent = String(nr);
   const rb = $('btnRevisar'); if (rb) rb.disabled = nr === 0;
+  const sel = seleccion.size > 0;
+  if (btn) btn.title = sel ? 'Abrir una por una las causas seleccionadas en la OJV' : 'Abrir una por una las causas filtradas en la OJV';
+  if (rb) rb.title = sel ? 'Revisar en la OJV, sin abrirlas, sólo las causas seleccionadas' : 'Revisar en la OJV, sin abrirlas, si las causas filtradas tienen resoluciones o escritos nuevos';
 }
 
 function renderListas() {
@@ -437,7 +453,7 @@ function activarOJV() {
   });
 }
 
-$('btnReproducir').addEventListener('click', () => reproducir(filteredCausas, 'Filtro actual'));
+$('btnReproducir').addEventListener('click', () => reproducir(causasParaAccion(), seleccion.size ? 'Selección' : 'Filtro actual'));
 $('btnConfirmLista').addEventListener('click', () => {
   guardarListaActual($('inputNuevaLista').value);
   $('listaModal').classList.remove('open');
@@ -572,6 +588,8 @@ function renderList() {
 
   ordenarCausas(filteredCausas);
   actualizarPlayCount();
+  podarSeleccion();
+  pintarFiltrosBadge();
 
   const total = causas.length;
   if($('causaCount')) $('causaCount').textContent = `${total} causa${total !== 1 ? 's' : ''}`;
@@ -645,6 +663,89 @@ function ordenarGrupos(modo) {
 // Devuelve la plantilla activa según la vista elegida.
 function tarjetaHTML() { return vistaCompacta ? causaRowHTML : causaCardHTML; }
 
+// ── Escritos por resolver, legibles ─────────────────────────────────────────
+// La OJV a veces lista como "por resolver" escritos de hace años que nadie va a
+// proveer ya (causas viejas, cuadernos cerrados). No se borran ni se ocultan:
+// se apartan bajo "antiguos" para que los recientes, que sí importan, se vean.
+const ESCRITO_ANTIGUO_DIAS = 180;
+
+/** Días desde una fecha DD/MM/AAAA hasta hoy (null si no se puede leer). */
+function diasDesde(f) {
+  const x = String(f || '').match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  if (!x) return null;
+  const d = new Date(+x[3], +x[2] - 1, +x[1]);
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  return Math.round((hoy - d) / 86400000);
+}
+
+/** "hoy", "ayer", "hace 3 días", "hace 2 semanas", "hace 5 meses", "hace 2 años". */
+function haceCuanto(f) {
+  const d = diasDesde(f);
+  if (d === null) return '';
+  if (d <= 0) return 'hoy';
+  if (d === 1) return 'ayer';
+  if (d < 14) return `hace ${d} días`;
+  if (d < 60) return `hace ${Math.floor(d / 7)} semanas`;
+  if (d < 730) { const m = Math.floor(d / 30.44); return `hace ${m} ${m === 1 ? 'mes' : 'meses'}`; }
+  return `hace ${Math.floor(d / 365.25)} años`;
+}
+
+/** Separa los escritos en recientes y antiguos, los más nuevos primero. Sin fecha cuenta como reciente. */
+function escritosPartidos(c) {
+  const lista = (Array.isArray(c.escritosPorResolver) ? c.escritosPorResolver : []).slice()
+    .sort((a, b) => ddmmNum(b && b.fechaIngreso) - ddmmNum(a && a.fechaIngreso));
+  const recientes = [], antiguos = [];
+  lista.forEach(e => {
+    const d = diasDesde(e && e.fechaIngreso);
+    (d !== null && d > ESCRITO_ANTIGUO_DIAS ? antiguos : recientes).push(e);
+  });
+  return { recientes, antiguos };
+}
+
+/** Una línea por escrito: tipo · solicitante · hace cuánto (fecha y cuaderno en el título). */
+function escritoLineaHTML(e, conCuaderno) {
+  const tipo = (e.tipo || 'Escrito').replace(/\s+/g, ' ').trim();
+  const titulo = [e.fechaIngreso, e.cuaderno, e.doc ? 'Doc. ' + e.doc : ''].filter(Boolean).join(' · ');
+  return `<li title="${escHtml(titulo)}"><span class="esc-tipo">${escHtml(tipo)}</span>`
+    + (e.solicitante ? ` <span class="esc-solic">· ${escHtml(e.solicitante)}</span>` : '')
+    + (conCuaderno && e.cuaderno ? ` <span class="esc-solic">· ${escHtml(e.cuaderno)}</span>` : '')
+    + (e.fechaIngreso ? ` <span class="esc-hace">${escHtml(haceCuanto(e.fechaIngreso))}</span>` : '')
+    + '</li>';
+}
+
+const ESCRITOS_A_LA_VISTA = 3;
+
+/** Título del ⏳ de la vista de lista: sólo los escritos recientes ('' si no hay). */
+function escritosRecientesTitulo(c) {
+  const { recientes } = escritosPartidos(c);
+  if (!recientes.length) return '';
+  return `${recientes.length} escrito${recientes.length > 1 ? 's' : ''} por resolver:\n`
+    + recientes.slice(0, 5).map(e => `• ${(e.tipo || 'Escrito').trim()}${e.fechaIngreso ? ' — ' + haceCuanto(e.fechaIngreso) : ''}`).join('\n')
+    + (recientes.length > 5 ? `\n… y ${recientes.length - 5} más` : '');
+}
+
+function escritosHTML(c) {
+  const { recientes, antiguos } = escritosPartidos(c);
+  if (!recientes.length && !antiguos.length) return '';
+  const varios = new Set([...recientes, ...antiguos].map(e => e.cuaderno || '')).size > 1;
+  const n = recientes.length;
+  let h = '<div class="causa-escritos">';
+  if (n) {
+    h += `<div class="esc-titulo">⏳ ${n} escrito${n > 1 ? 's' : ''} por resolver</div><ul class="esc-lista">`;
+    h += recientes.slice(0, ESCRITOS_A_LA_VISTA).map(e => escritoLineaHTML(e, varios)).join('');
+    h += '</ul>';
+    if (n > ESCRITOS_A_LA_VISTA) {
+      h += `<details class="esc-mas"><summary>y ${n - ESCRITOS_A_LA_VISTA} más</summary><ul class="esc-lista">`
+        + recientes.slice(ESCRITOS_A_LA_VISTA).map(e => escritoLineaHTML(e, varios)).join('') + '</ul></details>';
+    }
+  }
+  if (antiguos.length) {
+    h += `<details class="esc-antiguos"><summary>${antiguos.length} escrito${antiguos.length > 1 ? 's' : ''} sin proveer de hace más de 6 meses</summary><ul class="esc-lista">`
+      + antiguos.map(e => escritoLineaHTML(e, varios)).join('') + '</ul></details>';
+  }
+  return h + '</div>';
+}
+
 // Línea de estado que dejó el reproductor: última resolución y escritos que
 // esperan providencia. Si la causa nunca se ha reproducido, no muestra nada.
 function estadoRevisionHTML(c) {
@@ -656,7 +757,7 @@ function estadoRevisionHTML(c) {
   return `
     ${ur ? `<div class="causa-res"><span class="causa-res-fecha">${escHtml(ur.fecha || '')}</span> ${escHtml(detalle)}
       ${ur.cuaderno && cuad > 1 ? `<span class="causa-res-cuad">${escHtml(ur.cuaderno)}</span>` : ''}</div>` : ''}
-    ${escritos.length ? `<div class="causa-escritos">⏳ ${escritos.length} escrito${escritos.length > 1 ? 's' : ''} por resolver</div>` : ''}
+    ${escritosHTML(c)}
     ${resolucionDocHTML(c)}`;
 }
 
@@ -676,8 +777,9 @@ function causaCardHTML(c) {
   if (c.prioridad === 'Baja') chips.push(`<span class="tag tag-baja"><svg class="ic" width="10" height="10" viewBox="0 0 24 24"><use href="#i-circulo"/></svg> Baja</span>`);
 
   return `
-    <div class="causa-card ${prioClass}${c.novedad ? ' con-novedad' : ''}" data-id="${safeId}" draggable="true">
+    <div class="causa-card ${prioClass}${c.novedad ? ' con-novedad' : ''}${seleccion.has(c.id) ? ' sel' : ''}" data-id="${safeId}" draggable="true">
       <div class="causa-header">
+        <span class="sel-check" data-action="seleccionar" data-id="${safeId}" title="Seleccionar (Mayús+clic: un rango)"></span>
         <div style="min-width:0;flex:1">
           ${c.caratula ? `<div class="causa-caratula">${escHtml(c.caratula)}</div>` : ''}
           <div class="causa-rit">Rol ${escHtml(prefijoRol(c))}${escHtml(c.rit)} <span class="causa-año">/ ${escHtml(String(c.año || ''))}</span></div>
@@ -717,7 +819,8 @@ function causaRowHTML(c) {
   const lapiz = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-lapiz"/></svg>';
   const tacho = '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-tacho"/></svg>';
   return `
-    <div class="causa-card causa-row prioridad-${prioSafe}${c.novedad ? ' con-novedad' : ''}" data-id="${safeId}" draggable="true">
+    <div class="causa-card causa-row prioridad-${prioSafe}${c.novedad ? ' con-novedad' : ''}${seleccion.has(c.id) ? ' sel' : ''}" data-id="${safeId}" draggable="true">
+      <span class="sel-check" data-action="seleccionar" data-id="${safeId}" title="Seleccionar (Mayús+clic: un rango)"></span>
       <span class="row-prio" title="Prioridad ${escHtml(c.prioridad || 'Normal')}"></span>
       ${c.novedad ? `<span class="row-nov" data-action="visto" data-id="${safeId}" title="Novedad${(c.novedadDetalle || []).length ? ': ' + escHtml(c.novedadDetalle.join(' · ')) : ''} — clic para marcarla como vista"></span>` : ''}
       <span class="row-txt">
@@ -725,7 +828,7 @@ function causaRowHTML(c) {
         ${meta ? `<span class="row-meta">${escHtml(meta)}</span>` : ''}
       </span>
       ${(c.ultimaResolucion || {}).fecha ? `<span class="row-fecha" title="${escHtml([(c.ultimaResolucion.tipo || ''), (c.ultimaResolucion.descripcion || '')].filter(Boolean).join(' — '))}">${escHtml(c.ultimaResolucion.fecha)}</span>` : ''}
-      ${(c.escritosPorResolver || []).length ? `<span class="row-esc" title="${(c.escritosPorResolver || []).length} escrito(s) por resolver">⏳</span>` : ''}
+      ${escritosRecientesTitulo(c) ? `<span class="row-esc" title="${escHtml(escritosRecientesTitulo(c))}">⏳</span>` : ''}
       <span class="row-rol">${escHtml(prefijoRol(c))}${escHtml(c.rit)}-${escHtml(String(c.año || ''))}</span>
       <span class="row-acciones">
         ${btn('autocompletar-completo', 'Autocompletar + Buscar + Abrir causa', lupa2, 'ojv2')}
@@ -755,13 +858,230 @@ $('filtroMovimiento').addEventListener('change', () => { filtroMovimiento = $('f
 $('agruparPor').addEventListener('change', () => { agruparPor = $('agruparPor').value; gruposColapsados.clear(); renderList(); });
 $('ordenPor').addEventListener('change', () => { ordenPor = $('ordenPor').value; renderList(); });
 
+
+// ══════════════════════════════════════════════════════════════════════════════
+// FILTROS PLEGABLES
+// ══════════════════════════════════════════════════════════════════════════════
+// Filtros, orden y agrupación viven en un panel que se abre con el botón
+// "Filtros" del buscador. Cerrado, el número del botón avisa cuántos filtros
+// siguen aplicados, para que la lista recortada no confunda.
+function filtrosActivos() {
+  return [filtroAbogado, filtroPrioridad, filtroMovimiento, filtroCompetencia, filtroCorte, filtroAño, agruparPor]
+    .filter(Boolean).length;
+}
+function pintarFiltrosBadge() {
+  const n = filtrosActivos();
+  const b = $('filtrosBadge');
+  b.textContent = n || '';
+  b.classList.toggle('on', n > 0);
+}
+function abrirFiltros(abierto) {
+  $('filtrosPanel').classList.toggle('abierto', abierto);
+  $('btnFiltros').classList.toggle('abierto', abierto);
+}
+chrome.storage.local.get(['procupro_filtros_abiertos'], r => abrirFiltros(!!r.procupro_filtros_abiertos));
+$('btnFiltros').addEventListener('click', () => {
+  const abierto = !$('filtrosPanel').classList.contains('abierto');
+  abrirFiltros(abierto);
+  chrome.storage.local.set({ procupro_filtros_abiertos: abierto });
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// SELECCIÓN MÚLTIPLE (modelo Gmail)
+// ══════════════════════════════════════════════════════════════════════════════
+// Casilla en cada causa; Mayús+clic marca un rango; la casilla de la barra
+// marca o desmarca todas las que se ven. Con algo marcado, la barra ofrece
+// Etiquetar (agregar/quitar etiquetas), Mover a (cambiar de etiqueta) y
+// Eliminar. Sólo cuenta lo que está a la vista: al filtrar, lo que queda
+// oculto se desmarca, para no tocar causas que el usuario no está viendo.
+function podarSeleccion() {
+  if (seleccion.size) {
+    const visibles = new Set(filteredCausas.map(c => c.id));
+    seleccion.forEach(id => { if (!visibles.has(id)) seleccion.delete(id); });
+  }
+  pintarSelBar();
+}
+function causasSeleccionadas() { return causas.filter(c => seleccion.has(c.id)); }
+
+function pintarSelBar() {
+  const n = seleccion.size, total = filteredCausas.length;
+  const bar = $('selBar');
+  bar.classList.toggle('activa', n > 0);
+  $('causaList').classList.toggle('seleccionando', n > 0);
+  const m = $('selMaster');
+  m.classList.toggle('todo', n > 0 && n === total);
+  m.classList.toggle('parcial', n > 0 && n < total);
+  m.title = n === total && n ? 'Quitar la selección' : `Seleccionar las ${total} que se ven`;
+  $('selTxt').textContent = n
+    ? `${n} seleccionada${n !== 1 ? 's' : ''}`
+    : `${total} causa${total !== 1 ? 's' : ''}${total !== causas.length ? ` de ${causas.length}` : ''}`;
+  if (!n) cerrarSelMenu();
+  actualizarPlayCount();
+}
+
+// Marca o desmarca sin repintar la lista entera (con cientos de causas se nota).
+function marcarEnDOM(id, on) {
+  $('causaList').querySelectorAll(`.causa-card[data-id="${CSS.escape(id)}"]`)
+    .forEach(el => el.classList.toggle('sel', on));
+}
+function clicSeleccion(id, rango) {
+  const on = !seleccion.has(id);
+  if (rango && selUltimoId) {
+    const ids = filteredCausas.map(c => c.id);
+    const a = ids.indexOf(selUltimoId), b = ids.indexOf(id);
+    if (a !== -1 && b !== -1) {
+      ids.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => {
+        if (on) seleccion.add(x); else seleccion.delete(x);
+        marcarEnDOM(x, on);
+      });
+      selUltimoId = id;
+      pintarSelBar();
+      return;
+    }
+  }
+  if (on) seleccion.add(id); else seleccion.delete(id);
+  marcarEnDOM(id, on);
+  selUltimoId = id;
+  pintarSelBar();
+}
+function limpiarSeleccion() {
+  seleccion.clear(); selUltimoId = null;
+  $('causaList').querySelectorAll('.causa-card.sel').forEach(el => el.classList.remove('sel'));
+  pintarSelBar();
+}
+$('selMaster').addEventListener('click', () => {
+  if (seleccion.size && seleccion.size === filteredCausas.length) { limpiarSeleccion(); return; }
+  filteredCausas.forEach(c => seleccion.add(c.id));
+  $('causaList').querySelectorAll('.causa-card').forEach(el => el.classList.add('sel'));
+  pintarSelBar();
+});
+$('selCerrar').addEventListener('click', limpiarSeleccion);
+// Mayús+clic seleccionaría el texto entre las dos causas; se evita.
+$('causaList').addEventListener('mousedown', e => { if (e.shiftKey && e.target.closest('.sel-check')) e.preventDefault(); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !seleccion.size) return;
+  if (document.querySelector('.modal-overlay.open')) return;
+  if ($('selMenu').classList.contains('open')) { cerrarSelMenu(); return; }
+  limpiarSeleccion();
+});
+
+$('selEliminar').addEventListener('click', () => {
+  const n = seleccion.size;
+  if (!n) return;
+  cerrarSelMenu();
+  deleteTargetId = new Set(seleccion);
+  $('deleteModalTitle').textContent = n === 1 ? 'Eliminar causa' : `Eliminar ${n} causas`;
+  $('deleteModalTxt').textContent = n === 1
+    ? '¿Seguro que deseas eliminar esta causa? Esta acción no se puede deshacer.'
+    : `¿Seguro que deseas eliminar las ${n} causas seleccionadas? Esta acción no se puede deshacer.`;
+  $('deleteModal').classList.add('open');
+});
+
+// ── Menús Etiquetar / Mover a ─────────────────────────────────────────────────
+let selMenuModo = null;   // 'etiquetar' | 'mover'
+function cerrarSelMenu() { $('selMenu').classList.remove('open'); selMenuModo = null; }
+document.addEventListener('click', e => {
+  if (!selMenuModo) return;
+  if (e.target.closest('#selMenu, #selEtiquetar, #selMover')) return;
+  cerrarSelMenu();
+});
+$('selEtiquetar').addEventListener('click', () => selMenuModo === 'etiquetar' ? cerrarSelMenu() : abrirSelMenu('etiquetar'));
+$('selMover').addEventListener('click', () => selMenuModo === 'mover' ? cerrarSelMenu() : abrirSelMenu('mover'));
+
+function abrirSelMenu(modo) {
+  selMenuModo = modo;
+  const menu = $('selMenu');
+  const sel = causasSeleccionadas();
+  const items = carpetas.map(t => {
+    const cuantas = sel.filter(c => (c.tags || []).includes(t)).length;
+    const est = cuantas === 0 ? '' : cuantas === sel.length ? 'todo' : 'parcial';
+    return `<div class="sel-menu-item" data-tag="${escHtml(t)}">
+      ${modo === 'etiquetar' ? `<span class="sel-check ${est}"></span>` : '<svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#i-etiqueta"/></svg>'}
+      <span>${escHtml(t)}</span></div>`;
+  }).join('');
+  const desde = filtroTags.length ? filtroTags.join(', ') : 'todas sus etiquetas';
+  menu.innerHTML = `
+    <div class="sel-menu-tit">${modo === 'etiquetar' ? 'Etiquetar como' : `Mover (sale de ${escHtml(desde)})`}</div>
+    ${items || '<div class="sel-menu-tit" style="text-transform:none">Aún no hay etiquetas</div>'}
+    ${modo === 'mover' ? '<div class="sel-menu-item" data-tag="" data-sin="1"><span style="width:12px"></span><span style="color:var(--muted)">Sin etiqueta</span></div>' : ''}
+    <div class="sel-menu-sep"></div>
+    <input type="text" id="selMenuNueva" placeholder="Nueva etiqueta y Enter…" maxlength="40">`;
+  menu.classList.add('open');
+
+  menu.querySelectorAll('.sel-menu-item').forEach(it => it.addEventListener('click', () => {
+    const t = it.dataset.tag;
+    if (modo === 'etiquetar') alternarEtiqueta(t);
+    else moverA(it.dataset.sin ? '' : t);
+  }));
+  $('selMenuNueva').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    const nombre = e.target.value.trim();
+    if (!nombre) return;
+    if (!carpetas.includes(nombre)) carpetas.push(nombre);
+    if (modo === 'etiquetar') {
+      // Etiqueta nueva: se pone a todas (no hay nada que alternar).
+      causasSeleccionadas().forEach(c => { if (!(c.tags || []).includes(nombre)) c.tags = [...(c.tags || []), nombre]; c.carpeta = c.tags[0] || ''; });
+      guardarCambioSeleccion(`Etiqueta "${nombre}" agregada a ${seleccion.size}`, true);
+    } else moverA(nombre);
+  });
+}
+
+// Gmail: si todas las marcadas ya la tienen, se quita; si no, se agrega a todas.
+function alternarEtiqueta(t) {
+  const sel = causasSeleccionadas();
+  const todas = sel.every(c => (c.tags || []).includes(t));
+  sel.forEach(c => {
+    const tags = (c.tags || []).filter(x => x !== t);
+    if (!todas) tags.push(t);
+    c.tags = tags; c.carpeta = tags[0] || '';
+  });
+  guardarCambioSeleccion(todas ? `"${t}" quitada de ${sel.length}` : `"${t}" agregada a ${sel.length}`, true);
+}
+
+// Mover a: sale de las etiquetas que se están viendo (o de todas, si se ven
+// Todas) y entra a la elegida. '' = dejarlas sin etiqueta.
+function moverA(t) {
+  const sel = causasSeleccionadas();
+  sel.forEach(c => {
+    let tags = filtroTags.length ? (c.tags || []).filter(x => !filtroTags.includes(x)) : [];
+    if (t && !tags.includes(t)) tags.push(t);
+    c.tags = tags; c.carpeta = tags[0] || '';
+  });
+  const n = sel.length;
+  cerrarSelMenu();
+  // Tras mover, las causas suelen salir de la vista actual: la selección se
+  // vacía como en Gmail.
+  seleccion.clear(); selUltimoId = null;
+  guardarCambioSeleccion(`${n} causa${n !== 1 ? 's' : ''} movida${n !== 1 ? 's' : ''} a ${t ? `"${t}"` : 'Sin etiqueta'}`, false);
+}
+
+function guardarCambioSeleccion(msg, reabrir) {
+  const modo = selMenuModo;
+  persistAndSync(() => {
+    renderCarpetas(); renderList();
+    toast(msg);
+    if (reabrir && modo && seleccion.size) abrirSelMenu(modo);
+  });
+}
+
 // ── Tabs ──────────────────────────────────────────────────────────────────────
+// Una sola carga de tribunales.js; los callbacks que llegan mientras carga se
+// encolan y corren en el orden en que se pidieron (el de editar una causa debe
+// correr DESPUÉS del de la pestaña, o éste le borra el tribunal recién puesto).
 let _tribunalesCargado = false;
+let _tribunalesEspera = null;
 function cargarTribunalesJS(cb) {
   if (_tribunalesCargado) { if (cb) cb(); return; }
+  if (_tribunalesEspera) { if (cb) _tribunalesEspera.push(cb); return; }
+  _tribunalesEspera = cb ? [cb] : [];
   const s = document.createElement('script');
   s.src = 'tribunales.js';
-  s.onload = () => { _tribunalesCargado = true; if (cb) cb(); };
+  s.onload = () => {
+    _tribunalesCargado = true;
+    const cbs = _tribunalesEspera; _tribunalesEspera = null;
+    cbs.forEach(f => { try { f(); } catch (e) { console.error(e); } });
+  };
+  s.onerror = () => { _tribunalesEspera = null; };
   document.head.appendChild(s);
 }
 
@@ -791,6 +1111,7 @@ $('causaList').addEventListener('click', e => {
     renderCarpetas(); renderList();
     return;
   }
+  if (action === 'seleccionar') { e.stopPropagation(); clicSeleccion(id, e.shiftKey); return; }
   const causa = causas.find(c => c.id === id);
   if (!causa) return;
   if (action === 'visto') { e.stopPropagation(); marcarVista(causa); return; }
@@ -1227,6 +1548,26 @@ async function tdlcAutocompletar(causa, tipo, completo) {
 // ══════════════════════════════════════════════════════════════════════════════
 // EDITAR / ELIMINAR / GUARDAR
 // ══════════════════════════════════════════════════════════════════════════════
+// Deja en el <select> el valor guardado de la causa. Si no está entre las
+// opciones tal cual (la OJV escribe "2º" y la lista local a veces "2°", o
+// "Chillan" sin tilde), se busca ignorando tildes y ordinales; y si tampoco,
+// se agrega como opción. Asignar un value inexistente deja el select en "" y
+// al guardar se perdía el dato.
+function fijarSelect(sel, valor) {
+  if (!sel) return;
+  if (!valor) { sel.value = ''; return; }
+  const n = s => String(s || '').trim().toLowerCase().replace(/[º°]/g, 'º')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const ops = Array.from(sel.options);
+  const op = ops.find(o => o.value === valor) || ops.find(o => o.value && n(o.value) === n(valor));
+  if (op) { sel.value = op.value; return; }
+  const nueva = document.createElement('option');
+  nueva.value = valor; nueva.textContent = valor;
+  sel.appendChild(nueva);
+  sel.disabled = false;
+  sel.value = valor;
+}
+
 function handleEditar(causa) {
   editingId = causa.id;
   $('f-caratula').value    = causa.caratula    || '';
@@ -1236,37 +1577,47 @@ function handleEditar(causa) {
   $('f-abogado').value     = causa.abogado     || '';
   formTags = Array.isArray(causa.tags) ? [...causa.tags] : (causa.carpeta ? [causa.carpeta] : []);
   renderFormTags();
-  $('f-competencia').value = causa.competencia || '';
-  $('f-corte').value       = causa.corte       || '';
   $('f-notas').value       = causa.notas       || '';
   setPrioridad(causa.prioridad || 'Normal');
-  $('f-competencia').dispatchEvent(new Event('change'));
-  $('f-corte').dispatchEvent(new Event('change'));
-  setTimeout(() => {
-    $('f-tribunal').value     = causa.tribunal     || '';
-    $('f-tipoBusqueda').value = causa.tipoBusqueda || '';
-    // Cargar libro DESPUÉS del change de competencia para que el select correcto esté visible
+  $('btnGuardar').textContent = 'Actualizar Causa';
+  // La pestaña pide tribunales.js y encola su repintado de tribunales; el
+  // relleno se encola DETRÁS, así corre con la lista ya cargada y nada lo pisa.
+  document.querySelector('[data-tab="agregar"]').click();
+  cargarTribunalesJS(() => {
+    if (editingId !== causa.id) return;   // se canceló o se abrió otra mientras cargaba
+    $('f-competencia').value = causa.competencia || '';
+    fijarSelect($('f-corte'), causa.corte || '');
+    $('f-competencia').dispatchEvent(new Event('change'));   // repinta tipo, libro y tribunales
+    if (!$('grupo-tribunal').classList.contains('campo-oculto')) fijarSelect($('f-tribunal'), causa.tribunal || '');
+    fijarSelect($('f-tipoBusqueda'), causa.tipoBusqueda || '');
     if ($('f-libro-select').style.display !== 'none') {
-      const sel = $('f-libro-select');
-      // Solo asignar si el valor existe entre las opciones; si no, dejar el default
-      if (causa.libro && Array.from(sel.options).some(o => o.value === causa.libro)) {
-        sel.value = causa.libro;
-      }
+      if (causa.libro) fijarSelect($('f-libro-select'), causa.libro);
     } else {
       $('f-libro-text').value = causa.libro || '';
     }
-  }, 100);
-  document.querySelector('[data-tab="agregar"]').click();
-  $('btnGuardar').textContent = 'Actualizar Causa';
+  });
 }
 
-function handleEliminar(id) { deleteTargetId = id; $('deleteModal').classList.add('open'); }
+function handleEliminar(id) {
+  deleteTargetId = id;
+  $('deleteModalTitle').textContent = 'Eliminar causa';
+  $('deleteModalTxt').textContent = '¿Seguro que deseas eliminar esta causa? Esta acción no se puede deshacer.';
+  $('deleteModal').classList.add('open');
+}
 $('btnCancelDelete').addEventListener('click', () => { $('deleteModal').classList.remove('open'); deleteTargetId = null; });
 $('btnCancelDeleteX').addEventListener('click', () => { $('deleteModal').classList.remove('open'); deleteTargetId = null; });
 $('btnConfirmDelete').addEventListener('click', () => {
   if (!deleteTargetId) return;
-  causas = causas.filter(c => c.id !== deleteTargetId);
-  persistAndSync(() => { renderList(); toast('Causa eliminada'); $('deleteModal').classList.remove('open'); deleteTargetId = null; });
+  // deleteTargetId es un id, o un Set con los ids de la selección múltiple.
+  const ids = deleteTargetId instanceof Set ? deleteTargetId : new Set([deleteTargetId]);
+  causas = causas.filter(c => !ids.has(c.id));
+  ids.forEach(id => seleccion.delete(id));
+  const n = ids.size;
+  persistAndSync(() => {
+    renderList();
+    toast(n === 1 ? 'Causa eliminada' : `${n} causas eliminadas`);
+    $('deleteModal').classList.remove('open'); deleteTargetId = null;
+  });
 });
 
 $('btnGuardar').addEventListener('click', async () => {
@@ -1360,8 +1711,16 @@ function resetForm() {
 // ══════════════════════════════════════════════════════════════════════════════
 function persistAndSync(cb) {
   // El callback corre igual si falla el guardado: los datos ya están en memoria
-  // y un error de IndexedDB no debe dejar la UI a medias.
-  saveCausas(causas, carpetas).finally(() => { if (cb) cb(); });
+  // y un error de IndexedDB no debe dejar la UI a medias. Pero el aviso de
+  // error va DESPUÉS del callback, para que reemplace su "guardado ✓".
+  saveCausas(causas, carpetas).then(
+    () => { if (cb) cb(); },
+    e => {
+      console.error('[ProcuPro] no se pudo guardar:', e);
+      try { if (cb) cb(); } finally {
+        toast('No se pudo guardar en este navegador: ' + ((e && e.message) || e), 'error');
+      }
+    });
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1377,6 +1736,70 @@ $('btnExportar').addEventListener('click', () => {
   toast(`${causas.length} causas exportadas ✓`);
 });
 
+// Al importar, una causa del archivo "ya existe" si tiene el mismo id o, si no,
+// la misma identidad judicial (competencia, tribunal, libro, rol y año): así
+// también calzan las causas exportadas desde otro navegador o desde CobroPro,
+// que traen otro id.
+function normImport(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[º°ª]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+function claveCausa(c) {
+  return [c.competencia, c.tribunal, c.libro, c.rit, c.año].map(normImport).join('|');
+}
+
+/** ¿Lo revisado que trae `imp` es más nuevo que lo que ya tiene `loc`? */
+function importTraeAlgoMasNuevo(loc, imp) {
+  const a = ultimoMovNum(loc), b = ultimoMovNum(imp);
+  if (b !== a) return b > a;
+  if (!b) return false;
+  const ta = loc.resolucionUpdatedAt || loc.revisadaEn || 0;
+  const tb = imp.resolucionUpdatedAt || imp.revisadaEn || 0;
+  return tb > ta && JSON.stringify(imp.escritosPorResolver || []) !== JSON.stringify(loc.escritosPorResolver || []);
+}
+
+// Actualiza una causa con lo que trae el archivo. Lo tuyo manda: carátula,
+// cliente, abogado, notas, prioridad y demás datos sólo se completan si están
+// vacíos, y las etiquetas se suman. Lo revisado en la OJV (resoluciones,
+// cuadernos, escritos por resolver) se toma sólo si el archivo trae algo más
+// reciente, y pasa por la misma comparación que una revisión: si hay algo
+// nuevo, la causa queda con «novedad». Devuelve { causa, cambio, novedad }.
+function actualizarDesdeImport(loc, imp, rid) {
+  let out = { ...loc };
+  let cambio = false;
+  for (const k of ['caratula', 'cliente', 'abogado', 'notas', 'corte', 'tipoBusqueda', 'libro']) {
+    if (!String(out[k] || '').trim() && String(imp[k] || '').trim()) { out[k] = imp[k]; cambio = true; }
+  }
+  const tagsImp = Array.isArray(imp.tags) ? imp.tags : (imp.carpeta ? [imp.carpeta] : []);
+  const tags = [...new Set([...(out.tags || []), ...tagsImp])];
+  if (tags.length !== (out.tags || []).length) { out.tags = tags; out.carpeta = tags[0] || ''; cambio = true; }
+
+  let novedad = false;
+  if (importTraeAlgoMasNuevo(loc, imp)) {
+    const en = imp.resolucionUpdatedAt || imp.revisadaEn || Date.now();
+    const det = {
+      cuadernos: Array.isArray(imp.cuadernos) ? imp.cuadernos : [],
+      ultimaResolucion: imp.ultimaResolucion || null,
+      resolucionesCuadernos: imp.resolucionesCuadernos || [],
+      escritosPorResolver: imp.escritosPorResolver || [],
+      estadoProc: imp.estadoProc || '',
+      caratula: imp.caratula || '',
+    };
+    out = aplicarRevision(out, { rid, en, estado: 'ok', det });
+    novedad = out.novedadRid === rid;
+    cambio = true;
+  }
+  // El historial del archivo se suma al propio (sin repetir).
+  if (Array.isArray(imp.movimientos) && imp.movimientos.length) {
+    const antes = (out.movimientos || []).length;
+    const sumados = acumularMovimientos(out, imp.movimientos.map(m => { const { detectadoEn, ...r } = m; return r; }), imp.resolucionUpdatedAt || Date.now());
+    if (sumados.length !== antes) { out.movimientos = sumados; cambio = true; }
+  }
+  return { causa: out, cambio, novedad };
+}
+
+let _importPendiente = null;   // { nuevas, existentes:[{i, imp}], importCarpetas, sinRol }
+
 $('inputImportar').addEventListener('change', e => {
   const file = e.target.files[0]; if (!file) return;
   const reader = new FileReader();
@@ -1385,25 +1808,74 @@ $('inputImportar').addEventListener('change', e => {
       const data = JSON.parse(ev.target.result);
       const importCausas   = Array.isArray(data) ? data : (data.causas   || []);
       const importCarpetas = Array.isArray(data) ? []   : (data.carpetas || []);
-      const idsActuales = new Set(causas.map(c => c.id));
-      const nuevas     = importCausas.filter(c => c.id && c.rit && !idsActuales.has(c.id));
-      const duplicadas = importCausas.length - nuevas.length;
+      const porId    = new Map(causas.map((c, i) => [c.id, i]));
+      const porClave = new Map(causas.map((c, i) => [claveCausa(c), i]));
+      const nuevas = [], existentes = [];
+      let sinRol = 0;
+      const tocadas = new Set();
+      for (const imp of importCausas) {
+        if (!imp || !imp.rit) { sinRol++; continue; }
+        let i = imp.id && porId.has(imp.id) ? porId.get(imp.id) : porClave.get(claveCausa(imp));
+        if (i === undefined) {
+          if (!imp.id) { imp.id = generateId(); imp.createdAt = imp.createdAt || Date.now(); }
+          if (porId.has(imp.id)) continue;
+          nuevas.push(imp); porId.set(imp.id, -1); porClave.set(claveCausa(imp), -1);
+        } else if (i >= 0 && !tocadas.has(i)) {
+          tocadas.add(i); existentes.push({ i, imp });
+        }
+      }
       migrarTags(nuevas); // siembra tags[] desde carpeta si el JSON no las trae
-      causas = [...causas, ...nuevas];
-      importCarpetas.forEach(c => { if (!carpetas.includes(c)) carpetas.push(c); });
-      // Registrar como etiquetas maestras todas las etiquetas de las causas importadas
-      nuevas.forEach(c => (c.tags || []).forEach(t => { if (!carpetas.includes(t)) carpetas.push(t); }));
-      persistAndSync(() => {
-        renderCarpetas(); renderList();
-        let msg = `${nuevas.length} causas importadas ✓`;
-        if (duplicadas > 0) msg += ` (${duplicadas} ya existían)`;
-        toast(msg);
-      });
+      _importPendiente = { nuevas, existentes, importCarpetas, sinRol };
+      if (!existentes.length) { aplicarImport(false); }
+      else {
+        $('importResumen').textContent =
+          `El archivo trae ${nuevas.length} causa${nuevas.length === 1 ? '' : 's'} nueva${nuevas.length === 1 ? '' : 's'} y `
+          + `${existentes.length} que ya está${existentes.length === 1 ? '' : 'n'} en tu lista.`;
+        $('importModal').classList.add('open');
+      }
     } catch(err) { toast('Error al leer el archivo', 'error'); }
     e.target.value = '';
   };
   reader.readAsText(file);
 });
+
+function aplicarImport(actualizar) {
+  const p = _importPendiente; _importPendiente = null;
+  $('importModal').classList.remove('open');
+  if (!p) return;
+  let actualizadas = 0, conNovedad = 0;
+  if (actualizar) {
+    const rid = 'import:' + Date.now();
+    for (const { i, imp } of p.existentes) {
+      const r = actualizarDesdeImport(causas[i], imp, rid);
+      if (r.cambio) { causas[i] = r.causa; actualizadas++; }
+      if (r.novedad) conNovedad++;
+    }
+  }
+  causas = [...causas, ...p.nuevas];
+  p.importCarpetas.forEach(c => { if (!carpetas.includes(c)) carpetas.push(c); });
+  // Registrar como etiquetas maestras todas las etiquetas de las causas tocadas
+  causas.forEach(c => (c.tags || []).forEach(t => { if (!carpetas.includes(t)) carpetas.push(t); }));
+  persistAndSync(() => {
+    renderCarpetas(); renderList();
+    const partes = [`${p.nuevas.length} causa${p.nuevas.length === 1 ? '' : 's'} nueva${p.nuevas.length === 1 ? '' : 's'}`];
+    if (actualizar) {
+      partes.push(`${actualizadas} actualizada${actualizadas === 1 ? '' : 's'}`
+        + (conNovedad ? ` (${conNovedad} con novedad)` : ''));
+      const iguales = p.existentes.length - actualizadas;
+      if (iguales > 0) partes.push(`${iguales} sin cambios`);
+    } else if (p.existentes.length) {
+      partes.push(`${p.existentes.length} ya existían`);
+    }
+    if (p.sinRol) partes.push(`${p.sinRol} sin rol, omitida${p.sinRol === 1 ? '' : 's'}`);
+    toast('Importado: ' + partes.join(' · ') + ' ✓');
+  });
+}
+$('btnImportSoloNuevas').addEventListener('click', () => aplicarImport(false));
+$('btnImportActualizar').addEventListener('click', () => aplicarImport(true));
+const cancelarImport = () => { _importPendiente = null; $('importModal').classList.remove('open'); };
+$('btnCancelImport').addEventListener('click', cancelarImport);
+$('btnCancelImportX').addEventListener('click', cancelarImport);
 
 // ══════════════════════════════════════════════════════════════════════════════
 // PERFIL
@@ -2228,7 +2700,7 @@ async function revisar(lista) {
   revPintar();
   activarOJV();
 }
-$('btnRevisar').addEventListener('click', () => revisar(filteredCausas));
+$('btnRevisar').addEventListener('click', () => revisar(causasParaAccion()));
 
 function revPintar() {
   const bar = $('revBar');

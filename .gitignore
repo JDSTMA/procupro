@@ -20,12 +20,9 @@ node_modules/
 # Configuración local de herramientas
 .claude/
 
-# Proyectos que NO forman parte de ProcuPro y no se publican:
-#  - procupro-v2/backend: el backend antiguo (MercadoPago, Resend, Supabase),
-#    retirado al pasar la extensión a funcionar 100% local.
-#  - ojv-scraper: experimento aparte de scraping headless, sin terminar.
-/procupro-v2/
-/ojv-scraper/
+# Material personal (documentos de la sociedad, logos, videos): nunca se sube.
+# CobroPro se movió a ~/Desktop/CobroPro (repo propio, en pausa).
+/_material/
 
 # Documentos y material personal que vive suelto en la raíz del proyecto
 # (constitución de la sociedad, certificados, logos, imágenes generadas):
@@ -36,4 +33,4 @@ node_modules/
 /*.png
 
 # Versión de prueba generada por herramientas/build-prueba.py
-/procupro7-prueba/
+/extension-prueba/

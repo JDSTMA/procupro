@@ -46,9 +46,10 @@ cuando (botón *Exportar*).
 
 | Carpeta | Qué es |
 |---|---|
-| [`procupro7/`](procupro7) | La extensión (Manifest V3). Es lo que se instala en Chrome o Edge — ver su [README](procupro7/README.md). |
+| [`extension/`](extension) | La extensión (Manifest V3). Es lo que se instala en Chrome o Edge — ver su [README](extension/README.md). |
 | [`ProcuPro/`](ProcuPro) | Puerto a Safari **en beta**: app de macOS que empaqueta la misma extensión como Safari Web Extension (proyecto Xcode). Ver [Safari (beta)](#safari-beta). |
 | [`procupro-landing/`](procupro-landing) | El sitio [procupro.cl](https://www.procupro.cl), estático y sin dependencias de JS. |
+| [`herramientas/`](herramientas) | Scripts de apoyo. `build-prueba.py` genera la versión de PRUEBA (naranja) de la extensión en `extension-prueba/`. |
 
 ## Instalación
 
@@ -91,4 +92,4 @@ OJV. Se distribuye sin garantías: revisa siempre la fuente oficial.
 
 ## Licencia
 
-[MIT](procupro7/LICENSE).
+[MIT](extension/LICENSE).
