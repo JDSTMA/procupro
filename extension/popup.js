@@ -6,7 +6,7 @@ let causas = [], carpetas = [], filteredCausas = [];
 let editingId = null, deleteTargetId = null;
 // Filtros combinables (multi-dimensión)
 let filtroTags = [], filtroPrioridad = '', filtroAbogado = '';
-let filtroCompetencia = '', filtroCorte = '', filtroAño = '';
+let filtroCompetencia = '', filtroCorte = '', filtroAño = '', filtroTribunal = '';
 let filtroNovedad = false;            // sólo las causas con novedad sin ver
 let filtroMovimiento = '';           // '' | '1' (hoy) | '3' | '7' | '30': días hacia atrás
 
@@ -166,6 +166,15 @@ function renderCarpetas() {
   // Dropdown de años (distinct, desc)
   const años = [...new Set(causas.map(c => String(c.año || '')).filter(Boolean))].sort((a, b) => b.localeCompare(a));
   rebuildSelect('filtroAño', años, 'Año');
+  // Tribunales (distinct, en orden natural: 2º antes que 10º), con cuántas causas tiene cada uno.
+  const porTribunal = {};
+  causas.forEach(c => { const t = c.tribunal; if (t && t !== 'Todos') porTribunal[t] = (porTribunal[t] || 0) + 1; });
+  const tribunales = Object.keys(porTribunal).sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+  const selT = $('filtroTribunal');
+  selT.innerHTML = '<option value="">Todos los tribunales</option>' +
+    tribunales.map(t => `<option value="${escHtml(t)}">${escHtml(t)} (${porTribunal[t]})</option>`).join('');
+  if (!tribunales.includes(filtroTribunal)) filtroTribunal = '';
+  selT.value = filtroTribunal;
 
   renderFormTags();
   renderVistas();
@@ -234,7 +243,7 @@ function snapshotFiltros() {
     filtros: {
       tags: [...filtroTags], abogado: filtroAbogado, prioridad: filtroPrioridad,
       competencia: filtroCompetencia, corte: filtroCorte,
-      'año': filtroAño, movimiento: filtroMovimiento, q: $('searchInput').value,
+      'año': filtroAño, tribunal: filtroTribunal, movimiento: filtroMovimiento, q: $('searchInput').value,
     },
     agruparPor,
     ordenPor,
@@ -248,6 +257,7 @@ function aplicarVista(v) {
   filtroCompetencia = f.competencia || '';
   filtroCorte       = f.corte       || '';
   filtroAño         = f['año']      || '';
+  filtroTribunal    = f.tribunal    || '';
   filtroMovimiento  = f.movimiento || '';
   agruparPor        = v.agruparPor  || '';
   ordenPor          = v.ordenPor    || 'prioridad';
@@ -258,6 +268,7 @@ function aplicarVista(v) {
   $('filtroCompetencia').value= filtroCompetencia;
   $('filtroCorte').value      = filtroCorte;
   $('filtroAño').value        = filtroAño;
+  $('filtroTribunal').value   = filtroTribunal;
   $('filtroMovimiento').value = filtroMovimiento;
   $('agruparPor').value       = agruparPor;
   $('ordenPor').value         = ordenPor;
@@ -577,6 +588,7 @@ function renderList() {
     if (filtroCompetencia && c.competencia !== filtroCompetencia)   return false;
     if (filtroCorte       && c.corte       !== filtroCorte)         return false;
     if (filtroAño         && String(c.año || '') !== filtroAño)     return false;
+    if (filtroTribunal    && c.tribunal    !== filtroTribunal)      return false;
     if (filtroNovedad     && !c.novedad)                            return false;
     if (filtroMovimiento  && ultimoMovNum(c) < movDesde)              return false;
     if (q) {
@@ -597,7 +609,7 @@ function renderList() {
   const list = $('causaList');
   if (filteredCausas.length === 0) {
     list.innerHTML = `<div class="empty-state"><div class="empty-icon"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></div>
-      <p>${(q || filtroNovedad || filtroMovimiento || filtroTags.length || filtroAbogado || filtroPrioridad || filtroCompetencia || filtroCorte || filtroAño) ? 'Sin resultados para estos filtros.' : 'Aún no tienes causas guardadas.<br>Usa "+ Agregar" para comenzar.'}</p></div>`;
+      <p>${(q || filtroNovedad || filtroMovimiento || filtroTags.length || filtroAbogado || filtroPrioridad || filtroCompetencia || filtroCorte || filtroAño || filtroTribunal) ? 'Sin resultados para estos filtros.' : 'Aún no tienes causas guardadas.<br>Usa "+ Agregar" para comenzar.'}</p></div>`;
     return;
   }
 
@@ -854,6 +866,7 @@ $('filtroPrioridad').addEventListener('change', () => { filtroPrioridad = $('fil
 $('filtroCompetencia').addEventListener('change', () => { filtroCompetencia = $('filtroCompetencia').value; renderList(); });
 $('filtroCorte').addEventListener('change', () => { filtroCorte = $('filtroCorte').value; renderList(); });
 $('filtroAño').addEventListener('change', () => { filtroAño = $('filtroAño').value; renderList(); });
+$('filtroTribunal').addEventListener('change', () => { filtroTribunal = $('filtroTribunal').value; renderList(); });
 $('filtroMovimiento').addEventListener('change', () => { filtroMovimiento = $('filtroMovimiento').value; renderList(); revPintar(); });
 $('agruparPor').addEventListener('change', () => { agruparPor = $('agruparPor').value; gruposColapsados.clear(); renderList(); });
 $('ordenPor').addEventListener('change', () => { ordenPor = $('ordenPor').value; renderList(); });
@@ -866,7 +879,7 @@ $('ordenPor').addEventListener('change', () => { ordenPor = $('ordenPor').value;
 // "Filtros" del buscador. Cerrado, el número del botón avisa cuántos filtros
 // siguen aplicados, para que la lista recortada no confunda.
 function filtrosActivos() {
-  return [filtroAbogado, filtroPrioridad, filtroMovimiento, filtroCompetencia, filtroCorte, filtroAño, agruparPor]
+  return [filtroAbogado, filtroPrioridad, filtroMovimiento, filtroCompetencia, filtroCorte, filtroAño, filtroTribunal, agruparPor]
     .filter(Boolean).length;
 }
 function pintarFiltrosBadge() {
