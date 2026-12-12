@@ -350,7 +350,7 @@ function persistListas() {
 function causaParaPlaylist(c) {
   return {
     id: c.id, rit: c.rit, 'año': c['año'], competencia: c.competencia,
-    corte: c.corte, tribunal: c.tribunal, tribunalValue: c.tribunalValue,
+    corte: c.corte, codCorte: c.codCorte, tribunal: c.tribunal, tribunalValue: c.tribunalValue,
     libro: c.libro, tipoBusqueda: c.tipoBusqueda || '', caratula: c.caratula || '',
   };
 }
@@ -2658,6 +2658,9 @@ function aplicarRevision(c, r) {
     movimientos: acumularMovimientos(c, nuevos, r.en),
     resolucionUpdatedAt: r.en,
   };
+  // Códigos con que la OJV la encontró: así no se piden los catálogos otra vez.
+  if (det.codCorte && !c.codCorte) out.codCorte = det.codCorte;
+  if (det.tribunalValue && (!c.tribunalValue || c.tribunalValue === '0')) out.tribunalValue = det.tribunalValue;
   if (detalle.length) {
     out.novedad = true;
     out.novedadEn = r.en;

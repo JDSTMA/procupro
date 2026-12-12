@@ -890,6 +890,7 @@
   // seguía buscando sin corte ni tribunal (y podía anotarle a una causa la
   // resolución de otra con el mismo rol) y el buscador se saltaba cortes.
   // Si fallan dos veces devuelven null; quien los usa decide cómo cortar.
+  let _ultimoFalloJSON = '';
   async function pedirJSON(url, body) {
     for (let i = 1; i <= 2; i++) {
       try {
@@ -899,29 +900,64 @@
           credentials: 'include', body,
         });
         if (r.ok) {
-          const j = await r.json();
+          const txt = await r.text();
+          let j = null; try { j = JSON.parse(txt); } catch (_) {}
           if (Array.isArray(j)) return j;
-        }
-      } catch (_) {}
+          _ultimoFalloJSON = 'respuesta no válida' + (/<html|<!doctype/i.test(txt) ? ' (página HTML)' : '');
+        } else _ultimoFalloJSON = 'HTTP ' + r.status;
+      } catch (e) { _ultimoFalloJSON = (e && e.message) || 'sin conexión'; }
       if (i < 2) await delay(1500);
     }
     return null;
   }
 
+  // Catálogos de cortes y tribunales: casi nunca cambian, así que además de la
+  // caché en memoria (se pierde al recargar la pestaña) se guardan en
+  // chrome.storage por 30 días. Si la OJV no los entrega en un momento dado,
+  // se usa la última copia buena en vez de dar la causa por fallida.
+  const CAT_KEY = 'procupro_catalogos_ojv';
+  const CAT_VIGENCIA = 30 * 24 * 3600 * 1000;
+  async function catLeer(k, aunVencida) {
+    try {
+      const r = await new Promise(res => chrome.storage.local.get([CAT_KEY], res));
+      const e = (r[CAT_KEY] || {})[k];
+      if (e && Array.isArray(e.lista) && (aunVencida || Date.now() - e.en < CAT_VIGENCIA)) return e.lista;
+    } catch (_) {}
+    return null;
+  }
+  async function catGuardar(k, lista) {
+    try {
+      const r = await new Promise(res => chrome.storage.local.get([CAT_KEY], res));
+      const todo = r[CAT_KEY] || {};
+      todo[k] = { en: Date.now(), lista };
+      await new Promise(res => chrome.storage.local.set({ [CAT_KEY]: todo }, res));
+    } catch (_) {}
+  }
+
   async function getCortes() {
     if (_cortesCache) return _cortesCache;
+    const guardada = await catLeer('cortes');
+    if (guardada && guardada.length) return (_cortesCache = guardada);
     const j = await pedirJSON('/combosJSON/leeCorte.php', 'tipoBusqueda=1');
-    if (j && j.length) _cortesCache = j;
-    return j && j.length ? j : null;
+    if (j && j.length) { _cortesCache = j; catGuardar('cortes', j); return j; }
+    const vieja = await catLeer('cortes', true);
+    return vieja && vieja.length ? (_cortesCache = vieja) : null;
   }
 
   async function getTribs(codComp, codCorte) {
     const key = `${codComp}|${codCorte}`;
     if (_tribsCache[key]) return _tribsCache[key];
+    const guardada = await catLeer('tribs|' + key);
+    if (guardada && guardada.length) return (_tribsCache[key] = guardada);
     const j = await pedirJSON('/combosJSON/leeTrib.php',
       `codCompetencia=${encodeURIComponent(codComp)}&codCorte=${encodeURIComponent(codCorte)}&tipoBusqueda=1`);
-    if (j) _tribsCache[key] = j;   // una lista vacía bien respondida sí vale
-    return j;
+    if (j) {   // una lista vacía bien respondida sí vale (pero no se guarda)
+      _tribsCache[key] = j;
+      if (j.length) catGuardar('tribs|' + key, j);
+      return j;
+    }
+    const vieja = await catLeer('tribs|' + key, true);
+    return vieja && vieja.length ? (_tribsCache[key] = vieja) : null;
   }
 
   async function resolverCodigos(causa, codComp) {
@@ -930,7 +966,7 @@
 
     if ((!causa.codCorte || codCorte === '0') && causa.corte) {
       const cortes = await getCortes();
-      if (!cortes) throw new Error('la OJV no entregó la lista de cortes');
+      if (!cortes) throw new Error('la OJV no entregó la lista de cortes (' + _ultimoFalloJSON + ')');
       const cn = norm(causa.corte);
       const m = cortes.find(c => norm(c.GLS_CORTE || '') === cn)
              || cortes.find(c => { const g = norm(c.GLS_CORTE || ''); return g.includes(cn) || cn.includes(g); });
@@ -940,7 +976,7 @@
     if ((!causa.tribunalValue || codTribunal === '0') && causa.tribunal &&
         causa.tribunal !== 'Todos' && codCorte !== '0') {
       const tribs = await getTribs(codComp, codCorte);
-      if (!tribs) throw new Error('la OJV no entregó la lista de tribunales');
+      if (!tribs) throw new Error('la OJV no entregó la lista de tribunales (' + _ultimoFalloJSON + ')');
       const tn = norm(causa.tribunal);
       const m = tribs.find(t => norm(t.GLS_TRIBUNAL || '') === tn)
              || tribs.find(t => { const g = norm(t.GLS_TRIBUNAL || ''); return g.includes(tn) || tn.includes(g); });
@@ -1034,7 +1070,8 @@
     if (map.cod === '5') {
       const r = await buscarCausaAPI(causa, undefined, codigos);
       if (r?.sesionExpirada) return r;
-      return (r && r.rol) ? r : null;
+      if (r && r.rol) { r._codigos = codigos; return r; }
+      return null;
     }
 
     // ── Corte de Apelaciones: flujo con reCAPTCHA + libro numérico ────────────
@@ -1042,7 +1079,7 @@
       const libroCod = await resolverLibroApelaciones(causa, codigos.codCorte);
       const r = await buscarCausaAPI(causa, libroCod, codigos);
       if (r?.sesionExpirada) return r;
-      if (r && r.rol) { r._libro = libroCod; return r; }
+      if (r && r.rol) { r._libro = libroCod; r._codigos = codigos; return r; }
       // Reintento con "Todos" por si el libro guardado no calza
       if (libroCod !== '0') {
         const r2 = await buscarCausaAPI(causa, '0', codigos);
@@ -2470,6 +2507,10 @@
     const base = {
       rol: fila.rol, caratula: fila.caratula || '', fechaIngreso: fila.fecha || '',
       libro: fila._libro || causa.libro || '', estadoProc: fila.estadoRow || '',
+      // Códigos de corte y tribunal con que se encontró: el panel los guarda en
+      // la causa y la próxima vez no hace falta pedir los catálogos a la OJV.
+      codCorte: (fila._codigos && fila._codigos.codCorte !== '0') ? fila._codigos.codCorte : '',
+      tribunalValue: (fila._codigos && fila._codigos.codTribunal !== '0') ? fila._codigos.codTribunal : '',
       ultimaResolucion: null, cuadernos: [], escritosPorResolver: [],
     };
     if (!fila.jwt || !map || !map.modal) return base;

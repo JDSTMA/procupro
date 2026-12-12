@@ -253,6 +253,7 @@ header {
   transition: all .15s;
 }
 .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.tab[hidden] { display: none; }   /* .tab fija display y anula el atributo hidden */
 .tab:hover:not(.active) { color: var(--muted); }
 
 [data-theme="dark"] .tabs { padding: 8px 14px; border-bottom: none; }
