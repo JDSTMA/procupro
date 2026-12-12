@@ -2477,6 +2477,7 @@
     const html = await pedirModal(fila.jwt);
     if (!html) return { ...base, modalFallido: true };
     const det = parsearModalCausa(html);
+    if (map.cod !== '3') diagDocs(html, causa.competencia);
 
     const lista = det.cuadernos || [];
     const actual = lista.find(c => c.selected);
@@ -2528,6 +2529,53 @@
       escritosPorResolver: escritos,
       docPendiente,
     };
+  }
+
+  // ── Diagnóstico: cómo vienen los documentos fuera de Civil ───────────────
+  // Para extender los resúmenes a Penal, Apelaciones y Suprema hace falta ver
+  // la columna de documentos de esas fichas (todas piden reCAPTCHA: no se
+  // pueden mirar a mano desde fuera). Guarda SÓLO la estructura —encabezados,
+  // nombres de archivos .php, nombres de campos y atributos— nunca valores,
+  // carátulas ni nombres. Una muestra por competencia, se sobrescribe.
+  function diagDocs(html, competencia) {
+    try {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const recortar = v => String(v || '').replace(/[A-Za-z0-9_\-\.]{25,}/g, '…').slice(0, 160);
+      const tablas = [];
+      for (const tbl of doc.querySelectorAll('table')) {
+        const headers = Array.from(tbl.querySelectorAll('th')).map(h => h.textContent.trim().replace(/\s+/g, ' ')).slice(0, 12);
+        const filas = Array.from(tbl.querySelectorAll('tr')).slice(1).filter(r => r.cells.length >= 3);
+        if (!filas.length) continue;
+        const muestras = [];
+        for (const r of filas.slice(0, 6)) {
+          const cel = Array.from(r.cells).map((c, i) => {
+            const els = Array.from(c.querySelectorAll('form, a, button, img, i, span[onclick], input'));
+            if (!els.length) return null;
+            return { col: i, els: els.slice(0, 6).map(e => ({
+              tag: e.tagName.toLowerCase(),
+              action: e.getAttribute('action') ? recortar(e.getAttribute('action')) : undefined,
+              method: e.getAttribute('method') || undefined,
+              href: e.getAttribute('href') ? recortar(e.getAttribute('href')) : undefined,
+              onclick: e.getAttribute('onclick') ? recortar(e.getAttribute('onclick')) : undefined,
+              name: e.getAttribute('name') || undefined,
+              type: e.getAttribute('type') || undefined,
+              cls: e.getAttribute('class') || undefined,
+              title: e.getAttribute('title') || undefined,
+              campos: e.tagName === 'FORM' ? Array.from(e.querySelectorAll('input[name]')).map(i => i.name) : undefined,
+            })) };
+          }).filter(Boolean);
+          if (cel.length) muestras.push({ celdas: r.cells.length, cel });
+        }
+        tablas.push({ headers, filas: filas.length, muestras });
+      }
+      const scripts = Array.from(doc.querySelectorAll('script')).map(sc => sc.textContent)
+        .join('\n').match(/[\w\/]*documentos[\w\/]*\.php|function\s+\w*(doc|Doc|pdf|Pdf)\w*/g) || [];
+      chrome.storage.local.get(['procupro_diag_docs'], r => {
+        const todo = r.procupro_diag_docs || {};
+        todo[competencia] = { en: new Date().toISOString(), tablas, scripts: [...new Set(scripts)].slice(0, 20) };
+        chrome.storage.local.set({ procupro_diag_docs: todo });
+      });
+    } catch (e) { console.warn('[ProcuPro] diag:', e); }
   }
 
   // ── Documento de la última resolución ────────────────────────────────────

@@ -3052,7 +3052,21 @@ $('causaList').addEventListener('toggle', e => {
     chrome.storage.local.set({ [KEY]: e.target.checked });
   });
   const cerrar = () => $('ajustesModal').classList.remove('open');
-  $('btnAjustes').addEventListener('click', () => $('ajustesModal').classList.add('open'));
+  $('btnAjustes').addEventListener('click', () => {
+    chrome.storage.local.get(['procupro_diag_docs'], r => {
+      const d = r.procupro_diag_docs || {};
+      const comps = Object.keys(d);
+      $('diagDocsBox').style.display = comps.length ? 'flex' : 'none';
+      $('diagDocsComp').textContent = comps.length ? 'Muestras: ' + comps.join(', ') : '';
+    });
+    $('ajustesModal').classList.add('open');
+  });
+  $('btnCopiarDiag').addEventListener('click', () => {
+    chrome.storage.local.get(['procupro_diag_docs'], async r => {
+      try { await navigator.clipboard.writeText(JSON.stringify(r.procupro_diag_docs || {}, null, 1)); toast('Diagnóstico copiado'); }
+      catch (e) { toast('No se pudo copiar', 'error'); }
+    });
+  });
   $('btnCerrarAjustesX').addEventListener('click', cerrar);
   $('ajustesModal').addEventListener('click', e => { if (e.target.id === 'ajustesModal') cerrar(); });
 })();
