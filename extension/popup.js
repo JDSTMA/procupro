@@ -3038,3 +3038,21 @@ $('causaList').addEventListener('toggle', e => {
   if (!d.classList || !d.classList.contains('causa-resumen-det')) return;
   if (d.open) _textoAbierto.add(d.dataset.id); else _textoAbierto.delete(d.dataset.id);
 }, true);
+
+
+// ══ AJUSTES ══════════════════════════════════════════════════════════════════
+// Reproducir quedó como opción: Revisar ya cubre lo principal. Oculto por defecto.
+(function initAjustes() {
+  const KEY = 'procupro_mostrar_reproducir';
+  const aplicar = on => document.body.classList.toggle('sin-reproducir', !on);
+  aplicar(false);
+  chrome.storage.local.get([KEY], r => { aplicar(!!r[KEY]); $('optReproducir').checked = !!r[KEY]; });
+  $('optReproducir').addEventListener('change', e => {
+    aplicar(e.target.checked);
+    chrome.storage.local.set({ [KEY]: e.target.checked });
+  });
+  const cerrar = () => $('ajustesModal').classList.remove('open');
+  $('btnAjustes').addEventListener('click', () => $('ajustesModal').classList.add('open'));
+  $('btnCerrarAjustesX').addEventListener('click', cerrar);
+  $('ajustesModal').addEventListener('click', e => { if (e.target.id === 'ajustesModal') cerrar(); });
+})();
