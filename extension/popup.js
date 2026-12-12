@@ -3056,10 +3056,22 @@ $('causaList').addEventListener('toggle', e => {
     chrome.storage.local.get(['procupro_diag_docs'], r => {
       const d = r.procupro_diag_docs || {};
       const comps = Object.keys(d);
-      $('diagDocsBox').style.display = comps.length ? 'flex' : 'none';
       $('diagDocsComp').textContent = comps.length ? 'Muestras: ' + comps.join(', ') : '';
     });
     $('ajustesModal').classList.add('open');
+  });
+  // Una causa por competencia (fuera de Civil), la de movimiento más reciente:
+  // es la que más probablemente trae una resolución con documento.
+  $('btnDiagRevisar').addEventListener('click', () => {
+    const elegidas = [];
+    for (const comp of ['Penal', 'Corte Apelaciones', 'Corte Suprema', 'Laboral', 'Cobranza']) {
+      const c = causas.filter(x => x.competencia === comp).sort((a, b) => ultimoMovNum(b) - ultimoMovNum(a))[0];
+      if (c) elegidas.push(c);
+    }
+    if (!elegidas.length) { toast('No hay causas fuera de Civil para revisar', 'error'); return; }
+    $('ajustesModal').classList.remove('open');
+    toast(`Revisando ${elegidas.length}: ${elegidas.map(c => c.competencia).join(', ')}`);
+    revisar(elegidas);
   });
   $('btnCopiarDiag').addEventListener('click', () => {
     chrome.storage.local.get(['procupro_diag_docs'], async r => {
